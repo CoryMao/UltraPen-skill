@@ -281,6 +281,7 @@ def draw_item(cv, it, x0, Y0, XH, colw, tilt=None, drift=None):
         for (xx, b), d in zip(ln.items, drift):
             X = x0 + (ln.indent + xx) * XH
             cv.draw_box(b, X, base + (slope * (ln.indent + xx) - d) * XH)
+        cv.highlight()                      # **bold** words of this line: a highlighter stroke behind them
         return float(slope), drift
     elif it.kind == 'rule':
         r = E.Box()

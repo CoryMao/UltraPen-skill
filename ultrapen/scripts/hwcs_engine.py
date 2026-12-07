@@ -53,10 +53,14 @@ def hex2rgb(h):
 
 DEFAULT_STYLE = {
     'colors': {'body': '#000000', 'section': '#000000', 'subsection': '#000000', 'bhead': '#000000',
-               'rule': '#000000', 'header': '#000000'},
+               'rule': '#000000', 'header': '#000000', 'highlight': '#ffe45c'},
     'palette': {},              # extra named colors usable as [[name|text]]
     'sizes': {'section': 1.32, 'subsection': 1.1, 'bhead': 1.0, 'body': 1.0},
     'leading': 2.78,            # baseline-to-baseline distance in x-heights
+    'bold': 'highlight',        # **bold** in text: 'highlight' (a highlighter stroke behind the words, written
+                                # normally), 'heavy' (strokes thickened), 'plain'.  Headings stay heavy.
+    'pen': 'even',              # 'even': every glyph is drawn with the writer's one pen width, whatever its size
+                                # (scripts, headings, resized variants); 'scaled': strokes scale with the glyph
 }
 STYLE = json.loads(json.dumps(DEFAULT_STYLE))
 
@@ -68,6 +72,9 @@ def set_style(cfg):
         STYLE[k].update((cfg or {}).get(k, {}))
     if cfg and 'leading' in cfg:
         STYLE['leading'] = float(cfg['leading'])
+    for k, ok in (('bold', ('highlight', 'heavy', 'plain')), ('pen', ('even', 'scaled'))):
+        if cfg and cfg.get(k) in ok:
+            STYLE[k] = cfg[k]
 
 
 # Handwriting HABITS (spacing, rhythm, math layout) in x-height units.  The defaults below are the
@@ -225,6 +232,7 @@ def make_var(ch, A, base, ppu, src='?', gid=''):
     v.dep = (A.shape[0] - v.base) / v.ppu
     v.cl, v.cr = optical_extent(v.A, v.base, v.ppu, ch)
     v.il, v.ir = ink_extent(v.A, v.base, v.ppu)
+    v.ppu_src = v.ppu              # px per x-height as the writer wrote it (before alignment rescaled it)
     v.cache = {}
     return v
 
@@ -253,8 +261,9 @@ class Lib:
                 if not e.get('on', True) or e.get('src') in skip_src:
                     continue
                 A = load_alpha_png(os.path.join(libdir, e['file']))
-                self._add(make_var(e['ch'], A, e['base'], e['ppu'], e.get('src', '?'), e.get('id', '')),
-                          e.get('w', 1.0), e.get('mw'))
+                v = make_var(e['ch'], A, e['base'], e['ppu'], e.get('src', '?'), e.get('id', ''))
+                v.ppu_src = float(e.get('ppu0', e['ppu']))
+                self._add(v, e.get('w', 1.0), e.get('mw'))
         self._finalize()
 
     def _add(self, v, w, mw=None):
@@ -313,6 +322,7 @@ class Lib:
 
 
 LIB = None
+CUR_XH = 1.0          # px per x-height of the canvas being drawn (set by Canvas.glyph)
 PEN_DEFAULT = 0.085   # pen width in x-heights when the library gives no measure (empty library)
 
 
@@ -331,16 +341,33 @@ def pen_width(lib):
         if m.sum() < 12:
             continue
         dt = cv2.distanceTransform(np.pad(m, 1), cv2.DIST_L2, 3)
-        ws.append(2.0 * float(np.percentile(dt[dt > 0], 90)) / v.ppu)
+        ws.append(2.0 * float(np.percentile(dt[dt > 0], 90)) / v.ppu_src)
     if len(ws) < 3:
         return PEN_DEFAULT
     return float(np.clip(np.median(ws), 0.04, 0.22))
 
 
 def pen(size=1.0):
-    """stroke width for a line drawn by the engine at this size (x-heights)"""
+    """stroke width for a line drawn by the engine at this size (x-heights): the writer's pen, the same at every size
+    (STYLE pen 'even'), or scaled with the size ('scaled')"""
     p = getattr(LIB, 'pen', None)
-    return (p if p else PEN_DEFAULT) * size
+    return (p if p else PEN_DEFAULT) * (1.0 if STYLE.get('pen') == 'even' else size)
+
+
+BOLD_PEN = 2.0        # heavy bold (headings): this many pen widths
+PEN_KEEP = 0.3        # 'even' pen keeps this share (log scale) of a variant's own pen deviation (pressure, a new pen)
+
+
+def var_pen(v):
+    """this variant's stroke width in its own pixels (as pen_width measures it)"""
+    if 'pw' not in v.cache:
+        m = (v.A > 0.5).astype(np.uint8)
+        pw = None
+        if m.sum() >= 12:
+            dt = cv2.distanceTransform(np.pad(m, 1), cv2.DIST_L2, 3)
+            pw = 2.0 * float(np.percentile(dt[dt > 0], 90))
+        v.cache['pw'] = pw
+    return v.cache['pw']
 
 
 def gap_stats(lib):
@@ -1608,6 +1635,13 @@ def clip_word_gap(a, b, gap, size):
     return gap + min(bd[1], max(bd[0], ink)) - ink
 
 
+def mark_hl(box):
+    """mark a box's strokes as highlighted (Canvas draws a highlighter stroke behind each run of them)"""
+    for it in box.items:
+        it['hl'] = True
+    return box
+
+
 def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None):
     """break text into unbreakable chunks with pre-gaps.
     key (seed, block id, salt): reseed for every part (space, word, inline formula) from key + (part index, word
@@ -1634,8 +1668,10 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
     def space_w():
         part_key()
         return (HAND['word_space'] + rn(HAND['word_space_jitter'])) * size
+    mode = STYLE.get('bold', 'highlight')
     for kind, content, bold, scol in segs:
-        bold = bold or bold_all
+        hl = bold and not bold_all and mode == 'highlight'      # written normally, a highlighter stroke behind it
+        bold = bold_all or (bold and mode == 'heavy')          # headings stay heavy
         col = scol if scol is not None else color
         if kind in ('text', 'code'):
             parts = re.split(r'( +)', content)
@@ -1648,6 +1684,8 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                     continue
                 part_key(norm_word(part))
                 wb = word_box(part, size, bold, col)
+                if hl:
+                    mark_hl(wb)
                 if glue and chunks:
                     chunks[-1][0] = hcat(chunks[-1][0], wb, 0.0)
                 elif chunks:
@@ -1661,6 +1699,9 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
             part_key(norm_word(content))
             st = St(size, False, bold, 0, col)
             mc = hchunks(math_atoms(content, st), st)
+            if hl:
+                for bx, _ in mc:
+                    mark_hl(bx)
             for k, (bx, g) in enumerate(mc):
                 if k == 0:
                     if glue and chunks:
@@ -2244,24 +2285,49 @@ def paginate(items, colh, ncol=1):
 
 
 # --------------------------------------------------------------------------- rendering
-def src_alpha(v, bold):
-    """Glyph alpha, padded BEFORE rotation / shear (unpadded glyphs lose crossbars and edges)."""
-    key = ('b', bold)
+def _morph(A, r, grow):
+    if r <= 0:
+        return A
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    return cv2.dilate(A, k) if grow else cv2.erode(A, k)
+
+
+def src_alpha(v, dw=0.0):
+    """Glyph alpha, padded BEFORE rotation / shear (unpadded glyphs lose crossbars and edges), with its strokes
+    made dw source pixels wider (negative: narrower; whole and fractional pixels: a blend of two radii)."""
+    key = ('w', dw)
     if key not in v.cache:
-        A = v.A
-        if bold:
-            r = max(1, int(round(0.045 * v.ppu)))
-            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
-            pad = r + 1 + max(4, int(0.1 * v.ppu))
-            A = cv2.copyMakeBorder(A, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
-            A = cv2.dilate(A, k)
-            A = cv2.GaussianBlur(A, (3, 3), 0.6)
-        else:
-            pad = max(4, int(0.1 * v.ppu))
-            A = cv2.copyMakeBorder(A, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
-        v.cache[('pad', bold)] = pad
+        r = abs(dw) / 2.0
+        grow = dw > 0
+        pad = (int(math.ceil(r)) if grow else 0) + 1 + max(4, int(0.1 * v.ppu))
+        A = cv2.copyMakeBorder(v.A, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+        if r > 0:
+            r0 = int(math.floor(r))
+            f = r - r0
+            A0 = _morph(A, r0, grow)
+            A = A0 if f < 1e-3 else A0 * (1 - f) + _morph(A, r0 + 1, grow) * f
+            if grow and r >= 1:
+                A = cv2.GaussianBlur(A, (3, 3), 0.6)
+        v.cache[('pad', dw)] = pad
         v.cache[key] = A
-    return v.cache[key], v.cache[('pad', bold)]
+    return v.cache[key], v.cache[('pad', dw)]
+
+
+def stroke_change(v, k, bold):
+    """source-pixel width change for a glyph drawn at k output px per source px: 'even' pen keeps the writer's one
+    pen width (LIB.pen x-heights at the body size) whatever the glyph's own size or how large the writer wrote this
+    variant; heavy bold is BOLD_PEN pens"""
+    if STYLE.get('pen') != 'even' or not getattr(LIB, 'pen', None):
+        return round(0.09 * v.ppu) if bold else 0.0        # the old fixed dilation (radius 0.045 x-heights)
+    w = var_pen(v)
+    if not w:
+        return round(0.09 * v.ppu) if bold else 0.0
+    q = (w / v.ppu_src) / LIB.pen                          # this variant's pen against the writer's usual one
+    target = LIB.pen * CUR_XH * (BOLD_PEN if bold else 1.0) * q ** PEN_KEEP / k
+    dw = min(max(target - w, -0.45 * w), (2.0 if bold else 1.0) * w + 1.0)
+    if abs(dw) < 0.06 * w:
+        return 0.0
+    return round(dw * 4) / 4
 
 
 class Canvas:
@@ -2270,6 +2336,8 @@ class Canvas:
         self.layers = {}
         self.dirty = {}               # per layer: [x0, y0, x1, y1] of everything drawn into it
         self.rgb = np.full((H, W, 3), 255, np.uint8)
+        self.marks = {}               # highlighter layers (colour -> (alpha, box)): under the ink, multiplied
+        self.hl = []                  # highlighted strokes drawn and not yet highlighted: (x0, x1, Y, size) page px
 
     def layer(self, color):
         color = tuple(color) if color is not None else (0, 0, 0)
@@ -2295,8 +2363,10 @@ class Canvas:
         """X,Y: page px of the box origin (baseline)."""
         v = it['v']
         XH = self.XH
-        A, pad = src_alpha(v, it['bold'])
         k = XH * it['s'] / v.ppu
+        global CUR_XH
+        CUR_XH = XH
+        A, pad = src_alpha(v, stroke_change(v, k, it['bold']))
         kx, ky = k * it['sx'], k * it['sy']
         tw, th = max(1, int(round(A.shape[1] * kx))), max(1, int(round(A.shape[0] * ky)))
         Ar = cv2.resize(A, (tw, th), interpolation=cv2.INTER_AREA if kx < 1 else cv2.INTER_LINEAR)
@@ -2347,11 +2417,122 @@ class Canvas:
         self.blend(it['color'], x0, y0, patch)
 
     def draw_box(self, box, X, Y):
+        run = None
         for it in box.items:
             if it['k'] == 'g':
                 self.glyph(it, X, Y)
             else:
                 self.stroke(it, X, Y)
+            if it.get('hl'):
+                if it['k'] == 'g':
+                    a, b, sz = ink_left(it), ink_right(it), it['s']
+                else:
+                    xs = [px for px, _ in it['pts']]
+                    a, b, sz = min(xs), max(xs), None
+                if run is None:
+                    run = [a, b, []]
+                run[0], run[1] = min(run[0], a), max(run[1], b)
+                if sz:
+                    run[2].append(sz)
+            elif it['k'] == 'g':
+                if run is not None:
+                    self._hl_add(run, X, Y)
+                    run = None
+                if self.hl and self.hl[-1] is not None:
+                    self.hl.append(None)              # words not highlighted end the run
+        if run is not None:
+            self._hl_add(run, X, Y)
+
+    def _hl_add(self, run, X, Y):
+        a, b, ss = run
+        self.hl.append((X + a * self.XH, X + b * self.XH, Y, float(np.median(ss)) if ss else 1.0))
+
+    def highlight(self):
+        """draw a highlighter stroke behind each run of highlighted words drawn since the last call (one stroke for
+        neighbouring words on one baseline).  render_sheet calls it after every line; compose() after the rest."""
+        hl, self.hl = self.hl, []
+        runs, brk = [], True
+        for e in hl:
+            if e is None:
+                brk = True
+                continue
+            r = runs[-1] if runs else None
+            if (not brk and 0 <= e[0] - r[-1][1] < 4.0 * self.XH * e[3]
+                    and abs(e[2] - r[-1][2]) < 0.6 * self.XH * e[3]):
+                r.append(e)
+            else:
+                runs.append([e])
+            brk = False
+        col = C('highlight')
+        for r in runs:
+            self.band(col, r[0][0], r[-1][1], r[0][2], r[-1][2], max(e[3] for e in r))
+
+    def band(self, col, xa, xb, ya, yb, size):
+        """one highlighter stroke from page x xa to xb along the baselines ya (at xa) .. yb (at xb): a chisel tip,
+        a little tilted and wavy, a little streaky, ink pooled at its edges and where it starts and stops"""
+        XH = self.XH
+        rng = np.random.default_rng([int(xa) & 0xffffffff, int(ya) & 0xffffffff, int(xb - xa) & 0xffff])
+        top, bot = (1.2 + rng.normal(0, 0.04)) * size * XH, (0.3 + rng.normal(0, 0.03)) * size * XH
+        hgt = top + bot
+        x0 = xa - (0.16 + rng.normal(0, 0.05)) * XH
+        x1 = xb + (0.14 + rng.normal(0, 0.06)) * XH
+        L = max(x1 - x0, 0.5 * XH)
+        slope = (yb - ya) / max(xb - xa, 1.0) + math.tan(math.radians(rng.normal(0, 0.5)))
+        cy0 = ya - (top - bot) / 2 + rng.normal(0, 0.04) * XH       # the stroke's centre at x0
+        lean = 0.22 * hgt                                             # chisel ends lean like '/'
+        pad = int(lean + 0.2 * hgt + 3)
+        gx0, gx1 = int(math.floor(x0)) - pad, int(math.ceil(x0 + L)) + pad
+        ylo, yhi = cy0 + min(0.0, slope * L), cy0 + max(0.0, slope * L)
+        gy0, gy1 = int(math.floor(ylo - hgt / 2)) - pad, int(math.ceil(yhi + hgt / 2)) + pad
+        w, h = gx1 - gx0, gy1 - gy0
+        if w <= 2 or h <= 2:
+            return
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        xx += gx0
+        yy += gy0
+        t = xx - x0                                           # along the stroke
+        v = yy - (cy0 + slope * t)                            # across it (+ = down)
+
+        def wave(amp, per):                                   # smooth noise along the stroke
+            k = max(2, int(L / (per * XH)) + 3)
+            knots = rng.normal(0, amp, k)
+            return np.interp(np.clip(t, 0, L) / L * (k - 1), np.arange(k), knots).astype(np.float32)
+        half = hgt / 2 + wave(0.035 * XH, 1.6)
+        v = v - wave(0.03 * XH, 2.4)
+        u = t + lean * v / (hgt / 2) * 0.5                   # chisel ends: lines leaning like '/'
+        soft = max(0.6, 0.012 * XH)
+        inside = (np.clip((half - np.abs(v)) / soft + 0.5, 0, 1) * np.clip(u / soft + 0.5, 0, 1)
+                  * np.clip((L - u) / soft + 0.5, 0, 1))
+        k_s = max(4, int(hgt / max(1.0, 0.06 * XH)))          # streaks along the stroke (the felt's fibres)
+        streak = np.interp((v + hgt / 2) / hgt * (k_s - 1), np.arange(k_s), rng.normal(0, 0.06, k_s)).astype(np.float32)
+        edge = np.clip(1 - (half - np.abs(v)) / (0.12 * hgt), 0, 1)
+        ends = np.exp(-np.clip(u, 0, None) / (0.25 * hgt)) * 0.35 + np.exp(-np.clip(L - u, 0, None) / (0.25 * hgt)) * 0.2
+        a = (0.72 + rng.normal(0, 0.03)) * (1 + streak + 0.12 * edge + ends * 0.35)
+        A = np.clip(a * inside, 0, 1)
+        self._mark(col, gx0, gy0, (A * 255 + 0.5).astype(np.uint8))
+
+    def _mark(self, col, x0, y0, patch):
+        ph, pw = patch.shape
+        cx0, cy0 = max(0, x0), max(0, y0)
+        cx1, cy1 = min(self.W, x0 + pw), min(self.H, y0 + ph)
+        if cx1 <= cx0 or cy1 <= cy0:
+            return
+        col = tuple(col)
+        if col not in self.marks:
+            self.marks[col] = (np.zeros((self.H, self.W), np.uint8), [self.W, self.H, 0, 0])
+        M, d = self.marks[col]
+        d[0], d[1], d[2], d[3] = min(d[0], cx0), min(d[1], cy0), max(d[2], cx1), max(d[3], cy1)
+        np.maximum(M[cy0:cy1, cx0:cx1], patch[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0], out=M[cy0:cy1, cx0:cx1])
+
+    def _marked(self, out):
+        """the highlighter layers multiplied into out (a highlighter darkens what is under it; ink stays on top)"""
+        for col, (M, (x0, y0, x1, y1)) in self.marks.items():
+            if x1 <= x0 or y1 <= y0:
+                continue
+            a = M[y0:y1, x0:x1].astype(np.float32)[..., None] / 255.0
+            f = 1.0 - a * (1.0 - np.array(col, np.float32) / 255.0)
+            out[y0:y1, x0:x1] = np.clip(out[y0:y1, x0:x1] * f + 0.5, 0, 255).astype(out.dtype)
+        return out
 
     def image(self, im, x, y, w, h):
         im2 = im.resize((max(1, int(w)), max(1, int(h))), Image.LANCZOS)
@@ -2364,8 +2545,10 @@ class Canvas:
     def compose(self):
         """the page: every colour layer blended over the white page and the figures, in integers and only inside
         the box each layer was drawn in.  For one layer this is exactly round(out * (1 - a) + colour * a), as the
-        float blend (compose_float) gives; where two colours overlap a value can differ by 1 from it."""
-        out = self.rgb.copy()
+        float blend (compose_float) gives; where two colours overlap a value can differ by 1 from it.
+        Highlighter strokes go under all the ink."""
+        self.highlight()
+        out = self._marked(self.rgb.copy())
         for col, L in self.layers.items():
             x0, y0, x1, y1 = self.dirty[col]
             if x1 <= x0 or y1 <= y0:
@@ -2381,7 +2564,8 @@ class Canvas:
 
     def compose_float(self):
         """the earlier float blend of compose() (for tests)"""
-        out = self.rgb.astype(np.float32)
+        self.highlight()
+        out = self._marked(self.rgb.copy()).astype(np.float32)
         for col, L in self.layers.items():
             a = L.astype(np.float32)[..., None] / 255.0
             out = out * (1 - a) + np.array(col, np.float32) * a

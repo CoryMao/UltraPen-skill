@@ -85,6 +85,12 @@ into the PDF unchanged). Figures are pasted unchanged; colours come from the con
   header, section and column rules are drawn at the stroke width measured from the writer's own
   glyphs, with round ends. Fraction bars and overlines are drawn freehand: the ends land a little
   apart in length and the line bows slightly.
+- **One pen for every letter.** A real pen has one width, however small or large you write. Each glyph
+  is thickened or thinned to the writer's pen at the size it is drawn, so superscripts, headings and
+  variants that were rescaled during alignment do not turn thin or heavy (`"pen": "scaled"` turns this
+  off). `**bold**` in text is not faked by thickening the strokes: it is written normally with a
+  highlighter stroke behind it (`"bold": "highlight"`), with chisel ends, a slight tilt and streaks.
+  Headings stay heavy.
 - **Drawn lines slide like a line of writing.** A hand pivots as it draws, so a line drifts off its
   course in long arcs and comes back (Haines et al. 2015 on baselines). Every drawn line, rules
   included, starts where the pen lands and then slides up and down (column rules: left and right) by
@@ -137,3 +143,4 @@ measures those habits back and renders without problems:
 | `tests/test_editing.py` | element numbers, edits that change only their target, undo, the editor and its live server | ~15 s |
 | `tests/test_realism.py` | clipped gaps, baseline drift, math play, risky spot crops, lines in the pen, sliding lines | ~20 s |
 | `tests/test_align.py` | boxes written off the guide lines: every variant aligned with its kind, manual corrections, undo | ~30 s |
+| `tests/test_pen.py` | one pen width at every size; `**bold**` as a highlighter stroke behind normal writing | ~5 s |
