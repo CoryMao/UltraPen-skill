@@ -1,0 +1,2388 @@
+"""hwcs_engine - handwritten cheat-sheet typesetting engine.
+
+Composites real handwriting glyphs (a glyph *library*: index.json + PNGs) into paragraphs,
+LaTeX-style math, headings, bullets and figures, then paginates into columns.
+
+Layout units: 1 unit = the handwriting's x-height.  Inside boxes y points UP and the baseline is y=0.
+All tuning lessons from earlier runs are built in (optical spacing, padded rotations, parallel norm bars,
+minimum parenthesis height, minimum minus width, script sizes) - see references/pitfalls.md.
+"""
+import json, math, os, re, sys, zlib
+import numpy as np
+import cv2
+from PIL import Image
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+RNG = np.random.default_rng(1)
+TRUNC = 2.0      # every rn() draw is clipped at this many standard deviations (docs/how-it-works.md, "Realism")
+
+
+def rn(sd=1.0, mu=0.0):
+    """a normal draw clipped at TRUNC standard deviations.  Clipping, not drawing again: every call takes exactly one
+    draw, so the keyed random sequences stay aligned.  A gap or a jump far outside the writer's range is what gives
+    generated handwriting away."""
+    v = float(RNG.normal(mu, sd))
+    t = TRUNC * abs(sd)
+    return min(mu + t, max(mu - t, v))
+
+
+# warnings collected during layout (read by render_sheet / qa)
+WARN = {'missing': {}, 'unknown_cmd': {}, 'synth_used': {}}
+
+
+def warn(kind, key):
+    WARN[kind][key] = WARN[kind].get(key, 0) + 1
+
+
+def reset_warnings():
+    for k in WARN:
+        WARN[k].clear()
+
+
+# --------------------------------------------------------------------------- style
+def hex2rgb(h):
+    if isinstance(h, (list, tuple)):
+        return tuple(int(c) for c in h[:3])
+    h = h.strip().lstrip('#')
+    if len(h) == 3:
+        h = ''.join(c * 2 for c in h)
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+DEFAULT_STYLE = {
+    'colors': {'body': '#000000', 'section': '#000000', 'subsection': '#000000', 'bhead': '#000000',
+               'rule': '#000000', 'header': '#000000'},
+    'palette': {},              # extra named colors usable as [[name|text]]
+    'sizes': {'section': 1.32, 'subsection': 1.1, 'bhead': 1.0, 'body': 1.0},
+    'leading': 2.78,            # baseline-to-baseline distance in x-heights
+}
+STYLE = json.loads(json.dumps(DEFAULT_STYLE))
+
+
+def set_style(cfg):
+    global STYLE
+    STYLE = json.loads(json.dumps(DEFAULT_STYLE))
+    for k in ('colors', 'palette', 'sizes'):
+        STYLE[k].update((cfg or {}).get(k, {}))
+    if cfg and 'leading' in cfg:
+        STYLE['leading'] = float(cfg['leading'])
+
+
+# Handwriting HABITS (spacing, rhythm, math layout) in x-height units.  The defaults below are the
+# hand-tuned values; calibrate.py measures the writer's own values from natural sentences/formulas and
+# stores them in <library>/style.json, which Lib() loads and set_library() applies.
+DEFAULT_HAND = {
+    # text
+    'letter_space': 0.09,      # extra advance after every letter
+    'word_space': 0.58,        # space between words
+    'word_space_jitter': 0.07,
+    'width_scale': 1.0,        # horizontal scale of every glyph
+    'slant': 0.0,              # extra shear (tan of the angle) on every glyph, + leans right
+    'jit_size': 0.045, 'jit_width': 0.05, 'jit_y': 0.05,
+    'jit_rot': 1.0, 'jit_shear': 0.02,   # per-letter rotation (degrees) and slant; small on purpose
+    'jit_space': 0.03,         # per-letter randomness
+    'word_dy': 0.05, 'word_shear': 0.035, 'word_size': 0.025,   # per-word randomness
+    'line_tilt': 0.004,        # per-line random slope
+    # the writer's range of gaps (ink to ink, x-heights) around the engine's median gap: the gaps between letters of
+    # a word and between words are clipped to it.  Measured by calibrate.py; 0 = not measured, use +-2 sigma
+    'letter_gap_lo': 0.0, 'letter_gap_hi': 0.0, 'word_gap_lo': 0.0, 'word_gap_hi': 0.0,
+    'drift_share': 0.5,        # share of the word-level vertical wobble (word_dy^2) that is a smooth baseline drift
+    'drift_len': 12.0,         # x-heights over which the drift forgets where it was (correlation length)
+    'line_slide': 0.14,        # spread (x-heights) of a drawn line's slide up and down along its length (same memory)
+    # math
+    'axis': 0.55,              # height of fraction bars / centre of big operators and delimiters
+    'script_scale': 0.74, 'script_scale2': 0.82,   # sub/superscript size (first level, deeper levels)
+    'sub_factor': 1.0,         # subscripts relative to superscripts
+    'script_digit': 0.84, 'script_star': 1.55,     # extra factor for digits / '*' in scripts
+    'limit_scale': 0.74,       # size of limits written above/below sum, max, ...
+    'sup_min': 0.62, 'sup_max': 1.0,               # superscript baseline raise (min, cap for short bases)
+    'sub_drop': 0.38, 'sub_drop_op': 0.55,         # subscript baseline drop (after letters / operators)
+    'supsub_up': 0.72, 'supsub_dn': 0.4,           # both scripts on one base
+    'rel_space': 0.42, 'bin_space': 0.32, 'punct_space': 0.3, 'op_space': 0.22,
+    'paren_min': 1.9, 'paren_drop': 0.38,          # minimum ( ) height and how far it reaches below the baseline
+    'bracket_min': 0.0, 'bracket_drop': 0.38,      # same for [ ] (0 = natural glyph height)
+    'norm_top': 1.6, 'norm_bot': 0.36, 'norm_gap': 0.3,
+    'frac_scale': 0.72, 'frac_scale2': 0.85, 'frac_gap': 0.16, 'frac_over': 0.25,
+    'bigop_display': 2.1, 'bigop_inline': 1.55,
+    'limits': 'auto',          # sum/prod limits: 'auto' = below/above in displays, 'below' = always, 'side' = never
+    'op_limits': 'auto',       # same for max/min/argmax/lim
+    'prime_scale': 0.95,
+    'math_play': 0.05,         # relative noise on every use of a math layout value (raise, drop, size, gap); 0 = off
+}
+HAND = dict(DEFAULT_HAND)
+
+# sane ranges of the habits: calibrate.py clamps what it measures to them, the math play stays inside them
+HAND_RANGE = {'letter_space': (-0.05, 0.6), 'word_space': (0.25, 2.6), 'width_scale': (0.85, 1.15),
+              'slant': (-0.25, 0.25), 'word_dy': (0.0, 0.2), 'word_size': (0.0, 0.12), 'jit_y': (0.01, 0.15),
+              'jit_size': (0.01, 0.12), 'line_tilt': (0.0, 0.006),
+              'letter_gap_lo': (-0.6, -0.04), 'letter_gap_hi': (0.04, 1.0),
+              'word_gap_lo': (-1.5, -0.08), 'word_gap_hi': (0.08, 2.0), 'drift_share': (0.0, 0.9),
+              'line_slide': (0.0, 0.2),
+              'script_scale': (0.5, 1.05), 'sub_factor': (0.7, 1.5), 'script_digit': (0.6, 1.35),
+              'limit_scale': (0.5, 1.05), 'sup_min': (0.15, 1.3), 'sup_max': (0.5, 1.7), 'supsub_up': (0.3, 1.5),
+              'sub_drop': (0.0, 0.95), 'sub_drop_op': (0.1, 1.1), 'supsub_dn': (0.05, 1.0),
+              'rel_space': (0.05, 1.6), 'bin_space': (0.0, 1.4), 'paren_min': (1.2, 3.2), 'paren_drop': (0.0, 1.2),
+              'bracket_min': (0.0, 3.6), 'bracket_drop': (0.0, 1.3), 'norm_top': (1.0, 2.6), 'norm_bot': (0.0, 1.3),
+              'norm_gap': (0.12, 0.9), 'frac_scale': (0.55, 1.05), 'frac_gap': (0.04, 0.7), 'frac_over': (0.0, 1.4),
+              'axis': (0.35, 0.85), 'bigop_display': (1.3, 3.4)}
+RANGE_OF = {'script_scale2': 'script_scale', 'frac_scale2': 'frac_scale'}     # second levels share the first's range
+
+
+def set_hand(params=None):
+    """reset to the defaults, then apply params (unknown keys are ignored)"""
+    HAND.clear()
+    HAND.update(DEFAULT_HAND)
+    for k, v in (params or {}).items():
+        if k in DEFAULT_HAND:
+            HAND[k] = v if isinstance(DEFAULT_HAND[k], str) else float(v)
+
+
+def C(role):
+    return hex2rgb(STYLE['colors'].get(role, '#000000'))
+
+
+def color_by_name(name):
+    if name.startswith('#'):
+        return hex2rgb(name)
+    if name in STYLE['palette']:
+        return hex2rgb(STYLE['palette'][name])
+    if name in STYLE['colors']:
+        return hex2rgb(STYLE['colors'][name])
+    named = {'black': '#000000', 'red': '#d01c1c', 'blue': '#1f4fd1', 'green': '#1d8a3a', 'purple': '#493878',
+             'orange': '#e06c00', 'gray': '#555555', 'grey': '#555555', 'brown': '#7a4a1c', 'magenta': '#b0208f',
+             'teal': '#11807a', 'violet': '#6a2fb0', 'darkblue': '#13286b', 'darkred': '#8b0000'}
+    return hex2rgb(named.get(name.lower(), '#000000'))
+
+
+# --------------------------------------------------------------------------- glyph library
+CHAR_MAP = {'’': "'", '‘': "'", '“': '"', '”': '"', '−': '-', '–': '-', '—': '-', 'ϵ': 'ε', '∆': 'Δ',
+            '∗': '*', '⋆': '*', '∣': '|', 'ʹ': '′', '∑': 'Σ', '\u00a0': ' '}
+# fallbacks used when the exact glyph is missing (first hit wins); then synthetic; then a warning
+ALIASES = {'∏': ['Π'], 'Π': ['∏'], 'Δ': ['∆'], 'Σ': ['∑'], 'ℝ': ['R'], 'ℕ': ['N'], 'ℤ': ['Z'], 'ℚ': ['Q'],
+           'ℂ': ['C'], '𝔼': ['E'], 'ℙ': ['P'], '𝟙': ['1'], '≃': ['≈'], '≅': ['≈'], '⇔': ['⟺'],
+           'ϕ': ['φ'], 'ϑ': ['θ'], 'ϱ': ['ρ'], 'ς': ['σ'], '⟨': ['<'], '⟩': ['>'], '•': ['·'],
+           '⋅': ['·'], '∼': ['~'], '~': ['∼'], '″': ['"'], 'ε': ['ϵ'], '⊇': ['⊃'], '≽': ['≻'], '≼': ['≺']}
+
+
+class Var:
+    pass
+
+
+NO_OPTICAL = set(".,;:'′*^\"|()[]{}")
+
+
+def load_alpha_png(path):
+    im = Image.open(path)
+    a = np.asarray(im)
+    if a.ndim == 3:            # RGBA/RGB -> use darkness (or alpha channel when present)
+        if a.shape[2] == 4 and a[..., 3].min() < 250:
+            a = a[..., 3]
+        else:
+            a = 255 - np.asarray(im.convert('L'))
+    a = a.astype(np.float32)
+    mx = 65535.0 if a.max() > 255 else 255.0
+    return a / mx
+
+
+def save_alpha_png(path, A):
+    Image.fromarray(np.clip(A * 255 + 0.5, 0, 255).astype(np.uint8), 'L').save(path, optimize=True)
+
+
+def optical_extent(A, base, ppu, ch):
+    """left/right extents (units) used for spacing: based on all ink ABOVE the baseline
+    (descenders ignored), with partial credit for side bearings.  Using only an x-height band
+    made 'P(' read as 'R(' - see pitfalls."""
+    w = A.shape[1] / ppu
+    if ch in NO_OPTICAL:
+        return 0.0, w
+    r1 = int(min(A.shape[0], base - 0.05 * ppu))
+    band = A[:r1] if r1 > 0 else A
+    cols = np.where(band.max(0) > 0.25)[0] if band.size else np.array([])
+    if len(cols) == 0:
+        return 0.0, w
+    cl, cr = cols.min() / ppu, (cols.max() + 1) / ppu
+    return 0.45 * cl, cr + 0.55 * (w - cr)
+
+
+def ink_extent(A, base, ppu):
+    """left/right edge (units) of the ink above the baseline (all ink when there is none, e.g. a comma): where the
+    gaps between letters and words are measured"""
+    r1 = int(min(A.shape[0], base - 0.05 * ppu))
+    for band in ((A[:r1] if r1 > 0 else A), A):
+        cols = np.where(band.max(0) > 0.25)[0] if band.size else np.array([])
+        if len(cols):
+            return cols.min() / ppu, (cols.max() + 1) / ppu
+    return 0.0, A.shape[1] / ppu
+
+
+def make_var(ch, A, base, ppu, src='?', gid=''):
+    v = Var()
+    v.ch, v.A, v.base, v.ppu, v.src, v.id = ch, A.astype(np.float32), float(base), float(ppu), src, gid
+    v.w = A.shape[1] / v.ppu
+    v.top = v.base / v.ppu
+    v.dep = (A.shape[0] - v.base) / v.ppu
+    v.cl, v.cr = optical_extent(v.A, v.base, v.ppu, ch)
+    v.il, v.ir = ink_extent(v.A, v.base, v.ppu)
+    v.cache = {}
+    return v
+
+
+class Lib:
+    """Glyph library.  index.json: {"glyphs": [{id, ch, file, base, ppu, src, w, mw, on}]}
+    base = baseline row (px from top of PNG), ppu = pixels per x-height unit,
+    w = selection weight, mw = weight in math mode (defaults to w), on = enabled."""
+
+    def __init__(self, libdir=None, auto_synth=True, skip_src=()):
+        self.by, self.w, self.mw, self.last = {}, {}, {}, {}
+        self.auto_synth = auto_synth
+        self.dir = libdir
+        self.meta = {}
+        self.hand = {}                # calibrated habits (style.json), applied by set_library()
+        if libdir:
+            sp = os.path.join(libdir, 'style.json')
+            if os.path.exists(sp):
+                try:
+                    self.hand = json.load(open(sp, encoding='utf-8')).get('params', {})
+                except (ValueError, OSError):
+                    self.hand = {}
+            idx = json.load(open(os.path.join(libdir, 'index.json'), encoding='utf-8'))
+            self.meta = {k: v for k, v in idx.items() if k != 'glyphs'}
+            for e in idx['glyphs']:
+                if not e.get('on', True) or e.get('src') in skip_src:
+                    continue
+                A = load_alpha_png(os.path.join(libdir, e['file']))
+                self._add(make_var(e['ch'], A, e['base'], e['ppu'], e.get('src', '?'), e.get('id', '')),
+                          e.get('w', 1.0), e.get('mw'))
+        self._finalize()
+
+    def _add(self, v, w, mw=None):
+        self.by.setdefault(v.ch, []).append(v)
+        self.w.setdefault(v.ch, []).append(float(w))
+        self.mw.setdefault(v.ch, []).append(float(w if mw is None else mw))
+
+    def _finalize(self):
+        self.pw, self.pmw = {}, {}
+        for ch in self.by:
+            for src, dst in ((self.w, self.pw), (self.mw, self.pmw)):
+                a = np.array(src[ch], float)
+                if a.sum() <= 0:
+                    a[:] = 1.0
+                dst[ch] = a / a.sum()
+
+    def has(self, ch):
+        return ch in self.by
+
+    def resolve(self, ch):
+        if ch in self.by:
+            return ch
+        for alt in ALIASES.get(ch, ()):
+            if alt in self.by:
+                return alt
+        if self.auto_synth:
+            import hwcs_synth
+            vs = hwcs_synth.glyph_variants(ch)
+            if vs:
+                for k, (A, base, ppu) in enumerate(vs):
+                    self._add(make_var(ch, A, base, ppu, 'Y', f'synth-{ch}-{k}'), 1.0)
+                self._finalize()
+                warn('synth_used', ch)
+                return ch
+        return None
+
+    def pick(self, ch, mathmode=False):
+        key = self.resolve(ch)
+        if key is None:
+            warn('missing', ch)
+            return None
+        if key in WARN['synth_used']:
+            warn('synth_used', key)
+        vs = self.by[key]
+        w = (self.pmw if mathmode else self.pw)[key].copy()
+        if len(vs) > 1 and key in self.last:
+            w[self.last[key]] *= 0.25
+            w /= w.sum()
+        i = int(RNG.choice(len(vs), p=w))
+        if FORCE:                     # 'variant' edits: the draw above still happens, so nothing else shifts
+            gid = FORCE.get((CUR_BID, ch), FORCE.get((CUR_BID, key), FORCE.get((None, ch), FORCE.get((None, key)))))
+            if gid is not None:
+                i = next((j for j, v in enumerate(vs) if v.id == gid), i)
+        self.last[key] = i
+        return vs[i]
+
+
+LIB = None
+PEN_DEFAULT = 0.085   # pen width in x-heights when the library gives no measure (empty library)
+
+
+def pen_width(lib):
+    """the writer's pen: median stroke width of the library's handwritten variants, in x-heights.  Twice the 90th
+    percentile of the distance to the edge inside the ink is the width across a stroke (round dots and joins add
+    little at that percentile).  Lines the engine draws itself (fraction bars, the root sign, rules) use it, so they
+    look like the same pen as the letters."""
+    vs = [v for ch, vv in lib.by.items() if ch.isalnum() for v in vv if v.src not in ('Y', 'G')]
+    if not vs:
+        vs = [v for vv in lib.by.values() for v in vv]
+    vs = vs[::max(1, len(vs) // 400)]
+    ws = []
+    for v in vs:
+        m = (v.A > 0.5).astype(np.uint8)
+        if m.sum() < 12:
+            continue
+        dt = cv2.distanceTransform(np.pad(m, 1), cv2.DIST_L2, 3)
+        ws.append(2.0 * float(np.percentile(dt[dt > 0], 90)) / v.ppu)
+    if len(ws) < 3:
+        return PEN_DEFAULT
+    return float(np.clip(np.median(ws), 0.04, 0.22))
+
+
+def pen(size=1.0):
+    """stroke width for a line drawn by the engine at this size (x-heights)"""
+    p = getattr(LIB, 'pen', None)
+    return (p if p else PEN_DEFAULT) * size
+
+
+def gap_stats(lib):
+    """(median, robust standard deviation) of the room 0.55 * (right bearing + left bearing) that two neighbouring
+    letters of the library leave between their inks at size 1 (see glyph_box: 55% of the side bearings is kept).
+    A variant cut with a wide margin sits far out in this distribution: that is the long gap readers notice."""
+    R, L = [], []
+    for ch, vs in lib.by.items():
+        if not ch.isalnum():
+            continue
+        for v, w in zip(vs, lib.w[ch]):
+            if w > 0:
+                R.append(v.w - v.ir)
+                L.append(v.il)
+    if len(R) < 4:
+        return None
+    k = max(1, len(R) // 300)
+    R, L = np.array(R[::k]), np.array(L[::k])
+    S = 0.55 * (R[:, None] + L[None, :]).ravel()
+    m = float(np.median(S))
+    return m, 1.4826 * float(np.median(np.abs(S - m)))
+
+
+def set_library(lib, calibrated=True):
+    """make lib the active library and apply its calibrated habits (style.json) unless calibrated=False"""
+    global LIB
+    LIB = lib
+    lib.gapstat = gap_stats(lib)
+    lib.pen = pen_width(lib)
+    set_hand(getattr(lib, 'hand', {}) if calibrated else {})
+
+
+def gap_bounds(kind, size=1.0):
+    """(lo, hi) of the ink gap between two letters of a word (kind 'letter') or two words ('word'), in x-heights at
+    this size: the engine's median gap plus the writer's measured range (HAND letter_gap_lo/hi, word_gap_lo/hi), or
+    +-TRUNC standard deviations of the engine's own gaps where the range was not measured.  None: no letters."""
+    gs = getattr(LIB, 'gapstat', None)
+    if not gs:
+        return None
+    H = HAND
+    m, sd = gs
+    c = m * H['width_scale'] + H['letter_space'] + 0.02
+    var = (sd * H['width_scale']) ** 2 + H['jit_space'] ** 2
+    if kind == 'word':
+        c += H['word_space']
+        var += H['word_space_jitter'] ** 2
+    lo, hi = H[kind + '_gap_lo'], H[kind + '_gap_hi']
+    s = TRUNC * math.sqrt(var)
+    return (c + (lo or -s)) * size, (c + (hi or s)) * size
+
+
+def ink_left(it):
+    return it['x'] + it['v'].il * it['s'] * it['sx']
+
+
+def ink_right(it):
+    return it['x'] + it['v'].ir * it['s'] * it['sx']
+
+
+# construct tags (used by calibrate.py to align a render with the writer's own formula)
+_CID = [0]
+
+
+def new_cid(kind):
+    _CID[0] += 1
+    return f'{kind}{_CID[0]}'
+
+
+def tag_box(box, tag):
+    for it in box.items:
+        it['tags'] = (tag,) + tuple(it.get('tags', ()))
+    return box
+
+
+# --------------------------------------------------------------------------- boxes
+class Box:
+    __slots__ = ('w', 'h', 'd', 'items', 'tall')
+
+    def __init__(self, w=0.0, h=0.0, d=0.0):
+        self.w, self.h, self.d = w, h, d
+        self.items = []
+        self.tall = False
+
+    def add(self, other, dx, dy):
+        for it in other.items:
+            it2 = dict(it)
+            it2['x'] = it['x'] + dx
+            it2['y'] = it['y'] + dy
+            if 'pts' in it:
+                it2['pts'] = [(px + dx, py + dy) for (px, py) in it['pts']]
+            self.items.append(it2)
+        self.tall = self.tall or other.tall
+
+
+def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None, jit=1.0):
+    ch = CHAR_MAP.get(ch, ch)
+    if ch == ' ':
+        return Box(0.55 * size)
+    if ls is None:
+        ls = HAND['letter_space']
+    v = LIB.pick(ch, mathmode)
+    if v is None:
+        return Box(0.6 * size, 1.0 * size, 0)
+    H = HAND
+    s = size * (1 + rn(H['jit_size'] * jit))
+    sx = H['width_scale'] * (1 + rn(H['jit_width'] * jit))
+    it = dict(k='g', v=v, x=0.02 * size - v.cl * s * sx, y=rn(H['jit_y'] * jit) * size, s=s, sx=sx, sy=1.0,
+              rot=rn(H['jit_rot'] * jit), sh=H['slant'] + rn(H['jit_shear'] * jit), bold=bold, color=color)
+    b = Box((v.cr - v.cl) * s * sx + (ls + rn(H['jit_space'] * jit)) * size + 0.02 * size, v.top * s, v.dep * s)
+    b.items.append(it)
+    return b
+
+
+def stroke_item(pts, thick, thin, color=(0, 0, 0), wobble=0.0):
+    pts = [(float(x), float(y)) for x, y in pts]
+    if wobble:
+        pts = [(x + rn(wobble), y + rn(wobble)) for x, y in pts]
+    return dict(k='s', pts=pts, x=0.0, y=0.0, thick=thick, thin=thin, color=color)
+
+
+def ar1(xs, sd, ell):
+    """an AR(1) series (Ornstein-Uhlenbeck process) at positions xs: values with spread sd whose memory fades over
+    the distance ell, each clipped at TRUNC sigma.  One rn() draw per position."""
+    if sd <= 0:
+        return [0.0] * len(xs)
+    out, d, px = [], 0.0, None
+    for x in xs:
+        if px is None:
+            d = rn(sd)
+        else:
+            r = math.exp(-abs(x - px) / max(ell, 1e-3))
+            d = r * d + math.sqrt(1 - r * r) * rn(sd)
+        d = min(TRUNC * sd, max(-TRUNC * sd, d))
+        out.append(d)
+        px = x
+    return out
+
+
+def slide(L, sd, ell):
+    """a drawn line's slow slide off its course (Haines et al.: arcs form as the hand pivots): knots about one ell apart
+    along its length L (at least three), with offsets from ar1(sd, ell) taken relative to the first, since the pen
+    lands where it aims and the slide builds up from there.  Few knots, so the stroke's spline turns them into long
+    smooth arcs, not a wobble.  Returns (positions, offsets), both in x-heights."""
+    n = max(3, int(math.ceil(L / max(0.5, ell))) + 1)
+    ts = np.linspace(0.0, L, n)
+    d = np.array(ar1(ts, sd, ell))
+    return ts, d - d[0]
+
+
+def hrule(x0, x1, y, size=1.0, color=(0, 0, 0), thin=None, freehand=True, room=None):
+    """a horizontal line in the writer's pen (thin: width in x-heights at size 1, default the measured pen).  Like a
+    line of writing it slides up and down along its length and comes back: slide() with spread line_slide and the
+    writer's drift_len.  room (x-heights at size 1): the clear space between the line's course and the nearest ink
+    above or below it; the slide then keeps to half of what the pen leaves of it, so a fraction bar never runs into
+    its numerator.  freehand (fraction bars, over- and underlines): the ends also land a little apart in length and
+    the line bows slightly; rules (freehand=False) keep their ends where they are."""
+    w = (thin if thin is not None else pen()) * size
+    if freehand:
+        x0 += rn(0.03) * size
+        x1 += rn(0.04) * size
+        bow = rn(0.015) * size
+    else:
+        bow = 0.0
+    ts, d = slide((x1 - x0) / size, HAND['line_slide'], HAND['drift_len'])
+    if room is not None:
+        lim, m = 0.5 * max(0.0, room - 0.5 * w / size), float(np.abs(d).max())
+        if m > lim:
+            d = d * (lim / m)
+    xs = x0 + ts * size
+    u = np.linspace(-1, 1, len(ts))
+    ys = y + d * size + bow * (1 - u * u)
+    return stroke_item(list(zip(xs, ys)), thick=w, thin=w, color=color)
+
+
+# --------------------------------------------------------------------------- math
+GREEK = {'alpha': 'α', 'beta': 'β', 'gamma': 'γ', 'delta': 'δ', 'epsilon': 'ε', 'varepsilon': 'ε', 'zeta': 'ζ',
+         'eta': 'η', 'theta': 'θ', 'vartheta': 'θ', 'iota': 'ι', 'kappa': 'κ', 'lambda': 'λ', 'mu': 'μ', 'nu': 'ν',
+         'xi': 'ξ', 'pi': 'π', 'varpi': 'π', 'rho': 'ρ', 'varrho': 'ρ', 'sigma': 'σ', 'varsigma': 'σ', 'tau': 'τ',
+         'upsilon': 'υ', 'phi': 'φ', 'varphi': 'φ', 'chi': 'χ', 'psi': 'ψ', 'omega': 'ω', 'omicron': 'ο',
+         'Gamma': 'Γ', 'Delta': 'Δ', 'Theta': 'Θ', 'Lambda': 'Λ', 'Xi': 'Ξ', 'Pi': 'Π', 'Sigma': 'Σ',
+         'Upsilon': 'Υ', 'Phi': 'Φ', 'Psi': 'Ψ', 'Omega': 'Ω'}
+SYMS = {'le': ('≤', 'rel'), 'leq': ('≤', 'rel'), 'leqslant': ('≤', 'rel'), 'ge': ('≥', 'rel'), 'geq': ('≥', 'rel'),
+        'geqslant': ('≥', 'rel'), 'ne': ('≠', 'rel'), 'neq': ('≠', 'rel'), 'approx': ('≈', 'rel'),
+        'equiv': ('≡', 'rel'), 'simeq': ('≃', 'rel'), 'cong': ('≅', 'rel'), 'sim': ('∼', 'rel'),
+        'propto': ('∝', 'rel'), 'll': ('≪', 'rel'), 'gg': ('≫', 'rel'),
+        'to': ('→', 'rel'), 'rightarrow': ('→', 'rel'), 'longrightarrow': ('→', 'rel'), 'leftarrow': ('←', 'rel'),
+        'gets': ('←', 'rel'), 'longleftarrow': ('←', 'rel'), 'leftrightarrow': ('↔', 'rel'),
+        'Rightarrow': ('⇒', 'rel'), 'implies': ('⇒', 'rel'), 'Longrightarrow': ('⇒', 'rel'),
+        'Leftarrow': ('⇐', 'rel'), 'impliedby': ('⇐', 'rel'), 'iff': ('⟺', 'rel'), 'Leftrightarrow': ('⟺', 'rel'),
+        'Longleftrightarrow': ('⟺', 'rel'), 'mapsto': ('↦', 'rel'), 'uparrow': ('↑', 'ord'),
+        'downarrow': ('↓', 'ord'),
+        'in': ('∈', 'rel'), 'notin': ('∉', 'rel'), 'ni': ('∋', 'rel'), 'subset': ('⊂', 'rel'),
+        'subseteq': ('⊆', 'rel'), 'supset': ('⊃', 'rel'), 'supseteq': ('⊇', 'rel'), 'cup': ('∪', 'bin'),
+        'cap': ('∩', 'bin'), 'setminus': ('\\', 'bin'), 'emptyset': ('∅', 'ord'), 'varnothing': ('∅', 'ord'),
+        'forall': ('∀', 'ord'), 'exists': ('∃', 'ord'), 'neg': ('¬', 'ord'), 'lnot': ('¬', 'ord'),
+        'land': ('∧', 'bin'), 'wedge': ('∧', 'bin'), 'lor': ('∨', 'bin'), 'vee': ('∨', 'bin'),
+        'perp': ('⊥', 'rel'), 'bot': ('⊥', 'ord'), 'top': ('⊤', 'ord'), 'mid': ('|', 'rel'),
+        'times': ('×', 'bin'), 'div': ('÷', 'bin'), 'cdot': ('·', 'bin'), 'pm': ('±', 'bin'), 'mp': ('∓', 'bin'),
+        'ast': ('*', 'bin'), 'star': ('*', 'bin'), 'circ': ('∘', 'bin'), 'bullet': ('·', 'bin'),
+        'oplus': ('⊕', 'bin'), 'otimes': ('⊗', 'bin'),
+        'infty': ('∞', 'ord'), 'partial': ('∂', 'ord'), 'nabla': ('∇', 'ord'), 'ell': ('ℓ', 'ord'),
+        'prime': ('′', 'ord'), 'degree': ('°', 'ord'), 'circledast': ('*', 'ord'), 'dagger': ('†', 'ord'),
+        'succ': ('≻', 'rel'), 'prec': ('≺', 'rel'), 'succeq': ('≽', 'rel'), 'preceq': ('≼', 'rel'),
+        'langle': ('⟨', 'open'), 'rangle': ('⟩', 'close'), 'lfloor': ('⌊', 'open'), 'rfloor': ('⌋', 'close'),
+        'lceil': ('⌈', 'open'), 'rceil': ('⌉', 'close'), 'lvert': ('|', 'open'), 'rvert': ('|', 'close'),
+        '{': ('{', 'open'), '}': ('}', 'close'), '#': ('#', 'ord'), '%': ('%', 'ord'), '&': ('&', 'ord'),
+        '$': ('$', 'ord'), '_': ('_', 'ord'), 'colon': (':', 'punct'), 'backslash': ('\\', 'ord'),
+        'lbrace': ('{', 'open'), 'rbrace': ('}', 'close'), 'vert': ('|', 'ord')}
+CHAR_CLS = {'+': 'bin', '-': 'bin', '=': 'rel', '<': 'rel', '>': 'rel', ':': 'rel', ',': 'punct', ';': 'punct',
+            '(': 'open', '[': 'open', ')': 'close', ']': 'close', '!': 'close', '≤': 'rel', '≥': 'rel',
+            '≠': 'rel', '→': 'rel', '←': 'rel', '⇒': 'rel', '∈': 'rel', '×': 'bin', '·': 'bin', '±': 'bin'}
+# operator names: value = takes limits in display style
+OPNAMES = {'max': True, 'min': True, 'argmax': True, 'argmin': True, 'lim': True, 'sup': True, 'inf': True,
+           'limsup': True, 'liminf': True, 'det': True, 'gcd': True, 'Pr': True, 'arg': False, 'log': False,
+           'ln': False, 'exp': False, 'sin': False, 'cos': False, 'tan': False, 'sec': False, 'csc': False,
+           'cot': False, 'sinh': False, 'cosh': False, 'tanh': False, 'deg': False, 'dim': False, 'ker': False,
+           'mod': False, 'bmod': False, 'Var': False, 'Cov': False, 'tr': False, 'rank': False, 'sgn': False}
+SPACES = {'quad': 2.0, 'qquad': 4.0, ',': 0.3, ';': 0.5, ' ': 0.55, '!': -0.25, ':': 0.4, '>': 0.4,
+          'thinspace': 0.3, 'enspace': 1.0, 'medspace': 0.4, 'thickspace': 0.5}
+IGNORE_CMDS = {'displaystyle', 'textstyle', 'scriptstyle', 'limits', 'nolimits', 'nonumber', 'notag', 'left.',
+               'big.', 'relax', 'strut', 'mathstrut', 'allowbreak', 'noindent', 'nobreak', 'qedhere'}
+SKIP_ARG_CMDS = {'label', 'tag', 'vphantom', 'ref', 'eqref', 'hyperref', 'index'}
+TEXT_CMDS = {'text', 'mathrm', 'operatorname', 'textrm', 'textnormal', 'mbox', 'textsf', 'mathsf', 'textup',
+             'mathit', 'textit', 'emph', 'mathtt', 'texttt', 'textsl', 'mathnormal'}
+BOLD_CMDS = {'mathbf', 'boldsymbol', 'bm', 'textbf', 'pmb'}
+PASS_CMDS = {'mathcal', 'mathscr', 'mathfrak', 'boxed', 'underbrace', 'overbrace', 'phantom', 'hphantom',
+             'smash', 'cancel', 'bcancel', 'xcancel', 'cancelto', 'textcolor_', 'fbox', 'ensuremath'}
+BB = {'R': 'ℝ', 'N': 'ℕ', 'Z': 'ℤ', 'Q': 'ℚ', 'C': 'ℂ', 'E': '𝔼', 'P': 'ℙ', '1': '𝟙'}
+BIG_CMDS = {'big': 0.75, 'Big': 0.95, 'bigg': 1.15, 'Bigg': 1.35, 'bigl': 0.75, 'bigr': 0.75, 'Bigl': 0.95,
+            'Bigr': 0.95, 'biggl': 1.15, 'biggr': 1.15, 'Biggl': 1.35, 'Biggr': 1.35, 'bigm': 0.75, 'Bigm': 0.95}
+MATRIX_ENVS = {'matrix': ('.', '.'), 'pmatrix': ('(', ')'), 'bmatrix': ('[', ']'), 'Bmatrix': ('\\{', '\\}'),
+               'vmatrix': ('|', '|'), 'Vmatrix': ('\\|', '\\|'), 'smallmatrix': ('.', '.'), 'array': ('.', '.')}
+STACK_ENVS = {'aligned', 'align', 'align*', 'gathered', 'gather', 'gather*', 'split', 'eqnarray', 'eqnarray*',
+              'alignat', 'alignat*', 'multline', 'multline*', 'subarray'}
+
+
+def play(v, name=None):
+    """a math layout value with a little play: relative normal noise of HAND['math_play'] (about 5%), clipped at TRUNC
+    sigma and kept inside the habit's sane range (HAND_RANGE, widened to the value itself if that lies outside).  One
+    draw per use, from the block's own key; none when math_play is 0 (calibrate.py measures with it off)."""
+    p = HAND['math_play']
+    if p <= 0 or not v:
+        return v
+    w = v * (1.0 + rn(p))
+    r = HAND_RANGE.get(RANGE_OF.get(name, name)) if name else None
+    if r:
+        w = min(max(r[1], v), max(min(r[0], v), w))
+    return w
+
+
+def hp(name):
+    """HAND[name] with the math layout's play"""
+    return play(HAND[name], name)
+
+
+def mark_box(box, m):
+    """note a construct (matrix, cases, sqrt, squeezed) on every item of a box: it['marks'], read by the render report
+    (what to look at first); calibrate.py's alignment reads it['tags'] only"""
+    for it in box.items:
+        it['marks'] = it.get('marks', ()) + (m,)
+    return box
+
+
+class St:
+    def __init__(self, size=1.0, display=False, bold=False, level=0, color=(0, 0, 0)):
+        self.size, self.display, self.bold, self.level, self.color = size, display, bold, level, color
+
+    def script(self, sub=False):
+        f = hp('script_scale') if self.level == 0 else hp('script_scale2')
+        if sub:
+            f *= HAND['sub_factor']
+        return St(max(self.size * f, 0.42), False, self.bold, self.level + 1, self.color)
+
+    def limit(self):
+        f = hp('limit_scale') if self.level == 0 else hp('script_scale2')
+        return St(max(self.size * f, 0.42), False, self.bold, self.level + 1, self.color)
+
+    def frac(self):
+        f = HAND['frac_scale'] if self.level == 0 else HAND['frac_scale2']
+        return St(self.size * f, False, self.bold, self.level + 1, self.color)
+
+    def with_bold(self):
+        return St(self.size, self.display, True, self.level, self.color)
+
+    def with_color(self, color):
+        return St(self.size, self.display, self.bold, self.level, color)
+
+
+def mspace(a, b, st):
+    small = st.level > 0
+    s, name = 0.0, None
+    if a is None:
+        return 0.0
+    if a == 'rel' or b == 'rel':
+        s, name = (0.12, None) if small else (HAND['rel_space'], 'rel_space')
+    elif a == 'bin' or b == 'bin':
+        s, name = (0.06, None) if small else (HAND['bin_space'], 'bin_space')
+    elif a == 'punct':
+        s, name = (0.08, None) if small else (HAND['punct_space'], 'punct_space')
+    elif (a == 'op' and b in ('ord', 'open', 'op')) or (b == 'op' and a in ('ord', 'close')):
+        s, name = (0.12, None) if small else (HAND['op_space'], 'op_space')
+    return play(s, name) * st.size
+
+
+TOK = re.compile(r"\\[a-zA-Z]+\*?|\\.|[{}^_]|\s+|.")
+
+
+class MathParser:
+    def __init__(self, src):
+        self.t = [x for x in TOK.findall(src)]
+        self.p = 0
+
+    def peek(self, skipws=True):
+        while skipws and self.p < len(self.t) and self.t[self.p].isspace():
+            self.p += 1
+        return self.t[self.p] if self.p < len(self.t) else None
+
+    def next(self):
+        tok = self.peek()
+        self.p += 1
+        return tok
+
+    def group_raw(self):
+        if self.peek() != '{':           # single token argument
+            tok = self.next()
+            return tok if tok is not None else ''
+        self.next()
+        depth = 1
+        out = ''
+        while self.p < len(self.t):
+            tok = self.t[self.p]
+            self.p += 1
+            if tok == '{':
+                depth += 1
+            elif tok == '}':
+                depth -= 1
+                if depth == 0:
+                    return out
+            out += tok
+        return out
+
+    def opt_raw(self):
+        """optional [..] argument (returns None if absent)"""
+        if self.peek() != '[':
+            return None
+        self.next()
+        out = ''
+        depth = 0
+        while self.p < len(self.t):
+            tok = self.t[self.p]
+            self.p += 1
+            if tok == '{':
+                depth += 1
+            elif tok == '}':
+                depth -= 1
+            elif tok == ']' and depth == 0:
+                return out
+            out += tok
+        return out
+
+    def parse_list(self, st, stop=()):
+        atoms = []
+        while True:
+            tok = self.peek()
+            if tok is None or tok in stop:
+                break
+            if tok == '&' or tok == '\\\\':
+                if '&' in stop or '\\\\' in stop:
+                    break
+                self.next()        # stray alignment / line break in inline math: ignore
+                continue
+            if tok == '}':        # unbalanced brace: skip
+                self.next()
+                continue
+            a = self.parse_atom(st)
+            if a is not None:
+                atoms.append(a)
+        return atoms
+
+    def parse_atom(self, st):
+        tok = self.next()
+        cls = 'ord'
+        base = None
+        limits = False
+        if tok == '{':
+            atoms = self.parse_list(st, stop=('}',))
+            self.next()
+            base = hlist(atoms, st)
+            cls = 'ord'
+        elif tok.startswith('\\') and len(tok) > 1:
+            name = tok[1:]
+            star = name.endswith('*')
+            if star:
+                name = name[:-1]
+            if name in GREEK:
+                base = glyph_box(GREEK[name], st.size, st.bold, True, st.color)
+            elif name in ('|', 'Vert', 'lVert', 'rVert', 'parallel'):
+                base = norm_bar(st)
+                cls = 'rel' if name == 'parallel' else 'ord'
+            elif name in SYMS:
+                ch, cls = SYMS[name]
+                base = glyph_box(ch, st.size, st.bold, True, st.color)
+            elif name in SPACES:
+                return (Box(SPACES[name] * st.size), 'space')
+            elif name in ('hspace', 'hskip', 'kern', 'mkern', 'mskip'):
+                self.group_raw()
+                return (Box(0.5 * st.size), 'space')
+            elif name in IGNORE_CMDS:
+                return None
+            elif name in SKIP_ARG_CMDS:
+                self.group_raw()
+                return None
+            elif name in ('frac', 'dfrac', 'tfrac', 'cfrac'):
+                n = self.parse_group(st.frac())
+                d = self.parse_group(st.frac())
+                base = frac(n, d, st)
+            elif name in ('binom', 'dbinom', 'tbinom', 'choose'):
+                n = self.parse_group(st.frac())
+                d = self.parse_group(st.frac())
+                base = binom(n, d, st)
+            elif name == 'sqrt':
+                idx = self.opt_raw()
+                c = self.parse_group(st)
+                base = sqrt_box(c, st)
+                if idx:
+                    ib = math_box(idx, st.script().script())
+                    nb = Box(base.w + 0.0, base.h, base.d)
+                    nb.add(ib, 0.0, 0.55 * base.h)
+                    nb.add(base, 0.0, 0)
+                    nb.tall = True
+                    base = nb
+            elif name in ('hat', 'widehat'):
+                base = accent_box(self.parse_group(st), st, 'hat')
+            elif name in ('bar', 'overline'):
+                base = accent_box(self.parse_group(st), st, 'bar')
+            elif name in ('tilde', 'widetilde'):
+                base = accent_box(self.parse_group(st), st, 'tilde')
+            elif name in ('vec', 'overrightarrow'):
+                base = accent_box(self.parse_group(st), st, 'vec')
+            elif name in ('dot', 'ddot'):
+                base = accent_box(self.parse_group(st), st, name)
+            elif name == 'underline':
+                base = accent_box(self.parse_group(st), st, 'underline')
+            elif name in TEXT_CMDS:
+                raw = self.group_raw()
+                base = text_box(raw, st)
+                if name == 'operatorname':
+                    cls = 'op'
+                    limits = st.display and star
+            elif name in BOLD_CMDS:
+                base = self.parse_group(st.with_bold())
+            elif name in ('mathbb', 'mathds', 'mathbbm'):
+                raw = self.group_raw()
+                base = Box(0.0)
+                for ch in raw:
+                    if ch.isspace():
+                        continue
+                    base = hcat(base, glyph_box(BB.get(ch, ch), st.size, True, True, st.color))
+            elif name in ('textcolor', 'color'):
+                cname = self.group_raw()
+                if name == 'textcolor':
+                    base = self.parse_group(st.with_color(color_by_name(cname)))
+                else:   # \color{c} switches the rest of the current group
+                    atoms = self.parse_list(st.with_color(color_by_name(cname)), stop=('}',))
+                    base = hlist(atoms, st)
+            elif name in PASS_CMDS:
+                base = self.parse_group(st)
+            elif name in ('overset', 'stackrel'):
+                top = self.parse_group(st.script())
+                b = self.parse_group(st)
+                base = stack_over(b, top, None, st)
+                cls = 'rel' if b.w < 1.3 * st.size else 'ord'
+            elif name == 'underset':
+                bot = self.parse_group(st.script())
+                b = self.parse_group(st)
+                base = stack_over(b, None, bot, st)
+            elif name == 'substack':
+                raw = self.group_raw()
+                rows = [math_box(r, st) for r in raw.split('\\\\')]
+                base = vstack(rows, st, gap=0.15)
+            elif name == 'not':
+                nxt = self.peek()
+                if nxt in ('=', '\\in', '\\equiv', '\\subset', '\\mid'):
+                    self.next()
+                    m = {'=': '≠', '\\in': '∉', '\\equiv': '≢', '\\subset': '⊄', '\\mid': '∤'}[nxt]
+                    base = glyph_box(m, st.size, st.bold, True, st.color)
+                    cls = 'rel'
+                else:
+                    return None
+            elif name in BIG_CMDS:
+                dl = self.next()
+                if dl == '\\':
+                    dl = self.next()
+                ch = {'\\{': '{', '\\}': '}', '\\lbrace': '{', '\\rbrace': '}', '\\langle': '⟨', '\\rangle': '⟩',
+                      '\\lvert': '|', '\\rvert': '|', '\\vert': '|', '\\lfloor': '⌊', '\\rfloor': '⌋',
+                      '\\lceil': '⌈', '\\rceil': '⌉'}.get(dl, dl)
+                if ch in ('.', None):
+                    return None
+                if ch in ('\\|', '\\Vert'):
+                    base = norm_bar(st)
+                else:
+                    ext = BIG_CMDS[name] * st.size
+                    ax = HAND['axis'] * st.size
+                    base = scaled_glyph(ch, ax + ext, ax - ext, st)
+                cls = 'open' if ch in '([{⟨⌊⌈' else ('close' if ch in ')]}⟩⌋⌉' else 'ord')
+            elif name == 'middle':
+                dl = self.next()
+                ch = {'\\|': '‖'}.get(dl, dl.lstrip('\\') if dl else '|')
+                base = glyph_box('|' if ch in ('|', 'vert', 'mid') else ch, st.size, st.bold, True, st.color)
+                cls = 'rel'
+            elif name == 'left':
+                dl = self.next()
+                if dl == '\\':
+                    dl = self.next()
+                inner = self.parse_list(st, stop=('\\right',))
+                self.next()
+                dr = self.next()
+                base = left_right(dl, hlist(inner, st), dr, st)
+                cls = 'ord'
+            elif name == 'right':
+                self.next()
+                return None
+            elif name in ('sum', 'prod', 'coprod', 'bigcup', 'bigcap', 'int', 'oint', 'iint', 'bigoplus', 'bigotimes'):
+                ch = {'sum': 'Σ', 'prod': 'Π', 'coprod': 'Π', 'bigcup': '∪', 'bigcap': '∩', 'int': '∫',
+                      'oint': '∫', 'iint': '∫', 'bigoplus': '⊕', 'bigotimes': '⊗'}[name]
+                base = bigop(ch, st, integral=name in ('int', 'oint', 'iint'))
+                cls = 'op'
+                limits = name not in ('int', 'oint', 'iint') and want_limits(HAND['limits'], st)
+            elif name in OPNAMES:
+                txt = {'argmax': 'argmax', 'argmin': 'argmin', 'limsup': 'lim sup', 'liminf': 'lim inf'}.get(name, name)
+                base = text_box(txt, st)
+                cls = 'op'
+                limits = OPNAMES[name] and want_limits(HAND['op_limits'], st)
+            elif name in ('ldots', 'dots', 'dotsc', 'dotsb', 'dotso', 'dotsm', 'hdots'):
+                base = text_box('...', st, tight=True)
+                cls = 'ord'
+            elif name == 'cdots':
+                base = Box(0.0)
+                for _ in range(3):
+                    g = glyph_box('·', st.size, st.bold, True, st.color, ls=0.12)
+                    base = hcat(base, g)
+                cls = 'ord'
+            elif name in ('vdots', 'ddots'):
+                base = text_box(':', st)
+            elif name == 'begin':
+                env = self.group_raw()
+                if env == 'array' or env.startswith('alignat'):
+                    self.group_raw()       # column spec / count
+                if env in ('cases', 'dcases', 'rcases', 'cases*'):
+                    base = cases_box(self.parse_rows(st), st)
+                elif env in MATRIX_ENVS:
+                    dl, dr = MATRIX_ENVS[env]
+                    sst = st if env != 'smallmatrix' else st.frac()
+                    base = matrix_box(self.parse_rows(sst), sst, dl, dr, st)
+                else:
+                    base = stack_box(self.parse_rows(st), st)
+                cls = 'ord'
+            elif name == 'end':
+                self.group_raw()
+                return None
+            elif name == 'prime':
+                base = glyph_box('′', st.size, st.bold, True, st.color)
+            else:
+                warn('unknown_cmd', '\\' + name)
+                if self.peek() == '{':
+                    base = self.parse_group(st)
+                else:
+                    return None
+        else:
+            ch = tok
+            if ch == "'":
+                base = glyph_box('′', st.size, st.bold, True, st.color)
+            elif ch == '~':
+                return (Box(0.55 * st.size), 'space')
+            else:
+                cls = CHAR_CLS.get(ch, 'ord')
+                if ch == '|':
+                    cls = 'ord'
+                if ch in '()' or (ch in '[]' and HAND['bracket_min'] > 0):
+                    paren = ch in '()'
+                    base = glyph_box(ch, st.size, st.bold, True, st.color,
+                                     ls={'(': 0.24, '[': 0.16}.get(ch, 0.07))
+                    hmin = HAND['paren_min'] if paren else HAND['bracket_min']
+                    drop = HAND['paren_drop'] if paren else HAND['bracket_drop']
+                    for it in base.items:      # enforce a minimum delimiter height (short ( ) read as 'l')
+                        hh = (it['v'].top + it['v'].dep) * it['s']
+                        if hh < hmin * st.size:
+                            f = hmin * st.size / hh
+                            it['sy'] = f
+                            it['y'] = -drop * st.size + it['v'].dep * it['s'] * f
+                            base.h = max(base.h, it['y'] + it['v'].top * it['s'] * f)
+                            base.d = max(base.d, -(it['y'] - it['v'].dep * it['s'] * f))
+                elif ch == '-':
+                    base = glyph_box('-', st.size, st.bold, True, st.color)
+                    for it in base.items:      # a math minus must not be a tiny stub
+                        need = 0.55 / max(it['v'].w * it['s'], 0.05)
+                        if need > it['sx']:
+                            base.w += (need - it['sx']) * it['v'].w * it['s']
+                            it['sx'] = need
+                else:
+                    base = glyph_box(ch, st.size, st.bold, True, st.color,
+                                     ls={'(': 0.24, '[': 0.16}.get(ch, 0.07 if ch in ')]' else 0.09))
+        # scripts
+        sup = sub = None
+        primes = 0
+        while True:
+            nx = self.peek()
+            if nx == "'":
+                self.next()
+                primes += 1
+            elif nx == '^':
+                self.next()
+                sup = self.parse_script(st.limit() if limits else st.script())
+            elif nx == '_':
+                self.next()
+                sub = self.parse_script(st.limit() if limits else st.script(sub=True))
+            elif nx in ('\\limits', '\\nolimits'):
+                self.next()
+                if nx == '\\limits':
+                    limits = True
+                else:
+                    limits = False
+            else:
+                break
+        if primes or sup or sub:
+            base = attach(base, sup, sub, primes, st, limits, cls)
+        return (base, cls)
+
+    def parse_group(self, st):
+        if self.peek() == '{':
+            self.next()
+            atoms = self.parse_list(st, stop=('}',))
+            self.next()
+            return hlist(atoms, st)
+        a = self.parse_atom(st)
+        return a[0] if a else Box(0.0)
+
+    def parse_script(self, st):
+        if self.peek() == '{':
+            self.next()
+            atoms = self.parse_list(st, stop=('}',))
+            self.next()
+            return hlist(atoms, st)
+        tok = self.peek()
+        if tok is None:
+            return Box(0.0)
+        if tok.startswith('\\') and len(tok) > 1:
+            name = tok[1:]
+            if name in GREEK:
+                self.next()
+                return glyph_box(GREEK[name], st.size, st.bold, True, st.color)
+            if name in SYMS:
+                self.next()
+                return glyph_box(SYMS[name][0], st.size, st.bold, True, st.color)
+            if name == 'prime':
+                self.next()
+                return glyph_box('′', st.size, st.bold, True, st.color)
+            a = self.parse_atom(st)       # e.g. ^\frac{1}{2}, _\text{max}
+            return a[0] if a else Box(0.0)
+        self.next()
+        if tok.isdigit():
+            return glyph_box(tok, st.size * HAND['script_digit'], st.bold, True, st.color)
+        if tok == '*':
+            return glyph_box('*', st.size * HAND['script_star'], st.bold, True, st.color)
+        return glyph_box(tok, st.size, st.bold, True, st.color)
+
+    def parse_rows(self, st):
+        rows = []
+        while True:
+            cells = [hlist(self.parse_list(st, stop=('&', '\\\\', '\\end')), st)]
+            while self.peek() == '&':
+                self.next()
+                cells.append(hlist(self.parse_list(st, stop=('&', '\\\\', '\\end')), st))
+            rows.append(cells)
+            tok = self.next()
+            if tok == '\\\\':
+                self.opt_raw()               # \\[4pt]
+                if self.peek() == '\\end':
+                    self.next()
+                    self.group_raw()
+                    break
+                continue
+            if tok == '\\end' or tok is None:
+                if tok == '\\end':
+                    self.group_raw()
+                break
+        return [r for r in rows if any(c.w > 0 for c in r)] or rows[:1]
+
+
+def hcat(a, b, gap=0.0):
+    out = Box(a.w + gap + b.w, max(a.h, b.h), max(a.d, b.d))
+    out.add(a, 0, 0)
+    out.add(b, a.w + gap, 0)
+    return out
+
+
+def hlist(atoms, st):
+    box = Box(0.0, 0.0, 0.0)
+    prev = None
+    for i, a in enumerate(atoms):
+        if a is None:
+            continue
+        b, cls = a
+        if cls == 'bin' and (prev is None or prev in ('bin', 'rel', 'open', 'punct', 'op')):
+            cls = 'ord'
+        if cls == 'space':
+            box.w += b.w
+            continue
+        gap = mspace(prev, cls, st) if prev else 0.0
+        box.add(b, box.w + gap, 0)
+        box.w += gap + b.w
+        box.h = max(box.h, b.h)
+        box.d = max(box.d, b.d)
+        box.tall = box.tall or b.tall
+        prev = cls
+    return box
+
+
+def hchunks(atoms, st):
+    """split a top-level math list into breakable chunks: [(box, pre_gap)]"""
+    prev = None
+    fixed = []
+    for a in atoms:
+        if a is None:
+            continue
+        b, cls = a
+        if cls == 'bin' and (prev is None or prev in ('bin', 'rel', 'open', 'punct', 'op')):
+            cls = 'ord'
+        fixed.append((b, cls))
+        if cls != 'space':
+            prev = cls
+    groups = [[]]
+    for i, (b, cls) in enumerate(fixed):
+        groups[-1].append((b, cls))
+        nxt = fixed[i + 1][1] if i + 1 < len(fixed) else None
+        if cls in ('rel', 'bin', 'punct') and nxt is not None and nxt not in ('rel', 'punct', 'close'):
+            groups.append([])
+    out = []
+    prevcls = None
+    for g in groups:
+        if not g:
+            continue
+        gap = mspace(prevcls, g[0][1], st) if prevcls else 0.0
+        bx = hlist(g, st)
+        out.append((bx, gap))
+        for b, c in g:
+            if c != 'space':
+                prevcls = c
+    return out
+
+
+def norm_bar(st):
+    """'‖' drawn as two parallel brush strokes (two separate '|' glyphs splay into Λ or read as 1/)."""
+    s = st.size
+    top, bot = HAND['norm_top'] * s, -HAND['norm_bot'] * s
+    slant = rn(0.04) * s + HAND['slant'] * (top - bot)
+    gap = HAND['norm_gap'] * s
+    b = Box(gap + 0.52 * s, top, -bot)
+    for k, x in enumerate((0.16 * s, 0.16 * s + gap)):
+        jt, jb = rn(0.04) * s, rn(0.04) * s
+        x2 = x + rn(0.015) * s
+        it = stroke_item([(x2 + slant + 0.01, top + jt), (x2 + slant * 0.5, (top + bot) / 2), (x2, bot + jb)],
+                         thick=pen(s), thin=pen(s), color=st.color)
+        it['tags'] = ('norm',)
+        b.items.append(it)
+    return b
+
+
+def text_box(raw, st, tight=False):
+    box = Box(0.0, 0.0, 0.0)
+    raw = raw.replace('\\,', ' ').replace('\\ ', ' ').replace('~', ' ').replace('\\_', '_').replace('\\%', '%')
+    raw = raw.replace('\\&', '&').replace('\\#', '#').replace('\\$', '$')
+    raw = re.sub(r'\\[a-zA-Z]+', '', raw).replace('{', '').replace('}', '')
+    for ch in raw:
+        if ch == ' ':
+            box.w += 0.5 * st.size
+            continue
+        g = glyph_box(ch, st.size, st.bold, False, st.color, ls=0.05 if tight else HAND['letter_space'])
+        box.add(g, box.w, 0)
+        box.w += g.w
+        box.h = max(box.h, g.h)
+        box.d = max(box.d, g.d)
+    return box
+
+
+AXIS = 0.55          # default; the live value is HAND['axis']
+
+
+def frac(n, d, st):
+    s = st.size
+    gap = hp('frac_gap') * s
+    W = max(n.w, d.w) + hp('frac_over') * s
+    ax = HAND['axis'] * s
+    ny = ax + gap + max(n.d, 0.12 * s)
+    dy = ax - gap - max(d.h, 0.9 * d.h if d.h > 0 else 0.7 * s)
+    box = Box(W + 0.2 * s, ny + n.h, -(dy - d.d))
+    cid = new_cid('frac')
+    box.add(tag_box(n, cid + ':num'), 0.1 * s + (W - n.w) / 2, ny)
+    box.add(tag_box(d, cid + ':den'), 0.1 * s + (W - d.w) / 2, dy)
+    bar = hrule(0.12 * s, 0.08 * s + W, ax, size=s, color=st.color, room=gap / s)
+    bar['tags'] = (cid + ':bar',)
+    box.items.append(bar)
+    box.tall = True
+    return box
+
+
+def binom(n, d, st):
+    s = st.size
+    W = max(n.w, d.w)
+    ax = HAND['axis'] * s
+    ny = ax + 0.05 * s + max(n.d, 0.1)
+    dy = ax - 0.05 * s - d.h
+    inner = Box(W, ny + n.h, -(dy - d.d))
+    inner.add(n, (W - n.w) / 2, ny)
+    inner.add(d, (W - d.w) / 2, dy)
+    return left_right('(', inner, ')', st)
+
+
+def scaled_glyph(ch, top, bot, st, wmax=None):
+    """glyph stretched vertically to span from bot to top (y-up units)."""
+    v = LIB.pick(ch, True)
+    if v is None:
+        return Box(0.4 * st.size, top, -bot)
+    H = top - bot
+    sy_total = H / (v.top + v.dep)
+    s = min(sy_total, st.size * 1.15)
+    sx = 1.0 + rn(0.04)
+    it = dict(k='g', v=v, x=0.03 * st.size, y=0.0, s=s, sx=sx, sy=sy_total / s, rot=rn(0.4 * HAND['jit_rot']),
+              sh=HAND['slant'] + rn(0.55 * HAND['jit_shear']), bold=st.bold, color=st.color)
+    it['y'] = bot + v.dep * sy_total
+    b = Box(v.w * s * sx + 0.1 * st.size, top, -bot)
+    b.items.append(it)
+    return b
+
+
+def left_right(dl, inner, dr, st):
+    s = st.size
+    top = max(inner.h + 0.12 * s, 1.55 * s)
+    bot = -max(inner.d + 0.12 * s, 0.45 * s)
+    ax = HAND['axis'] * s
+    ext = max(top - ax, ax - bot)
+    top, bot = ax + ext, ax - ext
+    box = Box(0.0, 0.0, 0.0)
+    dmap = {'\\{': '{', '\\}': '}', '\\lbrace': '{', '\\rbrace': '}', '\\langle': '⟨', '\\rangle': '⟩',
+            '\\lvert': '|', '\\rvert': '|', '\\vert': '|', '\\lfloor': '⌊', '\\rfloor': '⌋', '\\lceil': '⌈',
+            '\\rceil': '⌉'}
+
+    def delim(d):
+        if d in ('\\|', '\\Vert', '\\lVert', '\\rVert'):
+            return norm_bar(st)
+        ch = dmap.get(d, d)
+        if top - bot < 2.4 * s:
+            return tag_box(glyph_box(ch, s, st.bold, True, st.color, ls=0.06), 'lr')
+        return tag_box(scaled_glyph(ch, top, bot, st), 'lr')
+
+    if dl not in ('.', None):
+        box = hcat(box, delim(dl))
+    box = hcat(box, inner, 0.05 * s)
+    if dr not in ('.', None):
+        box = hcat(box, delim(dr), 0.06 * s)
+    box.h = max(box.h, top)
+    box.d = max(box.d, -bot)
+    return box
+
+
+def sqrt_box(c, st):
+    s = st.size
+    H = c.h + 0.25 * s
+    D = c.d + 0.12 * s
+    rw = 0.62 * s
+    pad = 0.1 * s
+    pts1 = [(0.0, 0.32 * H), (0.16 * s, 0.4 * H)]
+    pts2 = [(0.16 * s, 0.4 * H), (0.34 * s, -D)]
+    pts3 = [(0.34 * s, -D), (0.5 * s, 0.4 * H), (rw, H)]
+    box = Box(rw + pad + c.w + 0.25 * s, H + 0.1 * s, D)
+    pw = pen(s)
+    box.items.append(stroke_item(pts1, pw, pw, st.color))
+    box.items.append(stroke_item(pts2, pw, pw, st.color))
+    box.items.append(stroke_item(pts3, pw, pw, st.color))
+    bar = hrule(rw, rw + pad + c.w + 0.15 * s, H, s, st.color, room=(H - c.h) / s)
+    bar['pts'][0] = (rw, H)                     # the bar starts where the root sign ends
+    box.items.append(bar)
+    box.add(mark_box(c, 'sqrt'), rw + pad, 0)
+    box.tall = True
+    return box
+
+
+def accent_box(c, st, kind):
+    s = st.size
+    box = Box(c.w, c.h, c.d)
+    box.add(c, 0, 0)
+    box.tall = c.tall
+    top = max(c.h, 1.0 * s) + 0.12 * s
+    if kind == 'hat':
+        v = LIB.pick('^', True)
+        if v is None:
+            return box
+        width = max(0.5 * s, min(c.w * 0.75, 1.4 * s))
+        sc = width / v.w
+        sc_y = min(sc, 0.75 * s / max(v.top + v.dep, 0.1))
+        it = dict(k='g', v=v, x=(c.w - width) / 2 + 0.05 * s, y=c.h + 0.12 * s + v.dep * sc_y, s=sc_y,
+                  sx=sc / sc_y, sy=1.0, rot=rn(0.8 * HAND['jit_rot']), sh=0.0, bold=st.bold, color=st.color)
+        box.items.append(it)
+        box.h = c.h + 0.12 * s + (v.top + v.dep) * sc_y
+    elif kind in ('bar', 'underline'):
+        y = top + 0.05 * s if kind == 'bar' else -max(c.d, 0.25 * s) - 0.12 * s
+        room = (y - c.h) / s if kind == 'bar' else (-c.d - y) / s
+        box.items.append(hrule(0.05 * s, max(c.w - 0.05 * s, 0.4 * s), y, s, st.color, room=room))
+        if kind == 'bar':
+            box.h = y + 0.1 * s
+        else:
+            box.d = -y + 0.1 * s
+    elif kind == 'tilde':
+        w = max(0.45 * s, min(c.w * 0.8, 1.4 * s))
+        x0 = (c.w - w) / 2
+        pts = [(x0, top + 0.05 * s), (x0 + w * 0.25, top + 0.2 * s), (x0 + w * 0.5, top + 0.1 * s),
+               (x0 + w * 0.75, top + 0.0 * s), (x0 + w, top + 0.15 * s)]
+        box.items.append(stroke_item(pts, pen(s), pen(s), st.color))
+        box.h = top + 0.3 * s
+    elif kind == 'vec':
+        w = max(0.5 * s, min(c.w * 0.9, 1.6 * s))
+        x0 = (c.w - w) / 2
+        y = top + 0.1 * s
+        pw = pen(s)
+        box.items.append(stroke_item([(x0, y), (x0 + w, y)], pw, pw, st.color))
+        box.items.append(stroke_item([(x0 + w - 0.2 * s, y + 0.14 * s), (x0 + w, y)], pw, pw, st.color))
+        box.items.append(stroke_item([(x0 + w, y), (x0 + w - 0.2 * s, y - 0.12 * s)], pw, pw, st.color))
+        box.h = y + 0.25 * s
+    elif kind in ('dot', 'ddot'):
+        n = 1 if kind == 'dot' else 2
+        for k in range(n):
+            g = glyph_box('.', s, st.bold, True, st.color, ls=0.0)
+            box.add(g, c.w / 2 - 0.12 * s + (k - (n - 1) / 2) * 0.3 * s, top)
+        box.h = top + 0.3 * s
+    return box
+
+
+def stack_over(b, top, bot, st):
+    s = st.size
+    W = max(b.w, top.w if top else 0, bot.w if bot else 0)
+    nb = Box(W, b.h, b.d)
+    nb.add(b, (W - b.w) / 2, 0)
+    if top is not None:
+        y = b.h + 0.1 * s + top.d
+        nb.add(top, (W - top.w) / 2, y)
+        nb.h = y + top.h
+    if bot is not None:
+        y = -b.d - 0.12 * s - bot.h
+        nb.add(bot, (W - bot.w) / 2, y)
+        nb.d = -(y - bot.d)
+    nb.tall = True
+    return nb
+
+
+def vstack(rows, st, gap=0.25, align='center'):
+    s = st.size
+    W = max(r.w for r in rows) if rows else 0
+    ys = []
+    y = 0.0
+    for i, r in enumerate(rows):
+        if i:
+            y -= rows[i - 1].d + gap * s + r.h
+        ys.append(y)
+    top = rows[0].h if rows else 0
+    bot = ys[-1] - rows[-1].d if rows else 0
+    shift = HAND['axis'] * s - (top + bot) / 2
+    box = Box(W, top + shift, -(bot + shift))
+    for r, yy in zip(rows, ys):
+        x = (W - r.w) / 2 if align == 'center' else 0.0
+        box.add(r, x, yy + shift)
+    box.tall = len(rows) > 1
+    return box
+
+
+def bigop(ch, st, integral=False):
+    s = st.size
+    v = LIB.pick(ch, True)
+    if v is None:
+        return Box(1.0 * s, 1.2 * s, 0.3 * s)
+    hgt = (HAND['bigop_display'] if st.display else HAND['bigop_inline']) * s
+    if integral:
+        hgt *= 1.25
+    sc = hgt / (v.top + v.dep)
+    cy = HAND['axis'] * s
+    ybase = cy - hgt / 2 + v.dep * sc
+    it = dict(k='g', v=v, x=0.03 * s, y=ybase, s=sc, sx=1 + rn(0.04), sy=1.0, rot=rn(0.6 * HAND['jit_rot']),
+              sh=HAND['slant'] + rn(0.55 * HAND['jit_shear']), bold=st.bold, color=st.color, tags=('bigop',))
+    b = Box(v.w * sc * it['sx'] + 0.12 * s, cy + hgt / 2, -(cy - hgt / 2))
+    b.items.append(it)
+    b.tall = st.display
+    return b
+
+
+def want_limits(mode, st):
+    """limits above/below the operator?  mode: 'auto' (displays only), 'below' (always), 'side' (never)"""
+    if mode == 'below':
+        return True
+    if mode == 'side':
+        return False
+    return bool(st.display)
+
+
+def attach(base, sup, sub, primes, st, limits, cls):
+    s = st.size
+    H = HAND
+    out = Box(0.0, base.h, base.d)
+    out.add(base, 0, 0)
+    out.w = base.w
+    out.tall = base.tall
+    x = base.w
+    if primes:
+        for i in range(primes):
+            g = tag_box(glyph_box('′', s * H['prime_scale'], st.bold, True, st.color, ls=0.03), 'prime')
+            dy = (base.h - 1.45 * s) if base.h > 1.25 * s else -0.05 * s
+            out.add(g, x - 0.05 * s, dy)
+            x += g.w - 0.05 * s
+            out.h = max(out.h, g.h + dy)
+        out.w = x
+    if limits:
+        cid = new_cid('lim')
+        W = max(base.w, (sup.w if sup else 0), (sub.w if sub else 0))
+        nb = Box(W, base.h, base.d)
+        nb.add(tag_box(base, cid + ':base'), (W - base.w) / 2, 0)
+        if sub is not None:
+            y = -base.d - 0.12 * s - sub.h
+            nb.add(tag_box(sub, cid + ':sub'), (W - sub.w) / 2, y)
+            nb.d = max(nb.d, -(y - sub.d))
+        if sup is not None:
+            y = base.h + 0.1 * s + sup.d
+            nb.add(tag_box(sup, cid + ':sup'), (W - sup.w) / 2, y)
+            nb.h = max(nb.h, y + sup.h)
+        nb.tall = True
+        return nb
+    is_op = cls == 'op'
+    if sup is not None:
+        tag_box(sup, 'sup')
+    if sub is not None:
+        tag_box(sub, 'sub')
+    if sup is not None and sub is not None:
+        up = max(hp('supsub_up') * s, base.h - 0.55 * sup.h - (0.1 * s))
+        if primes:
+            up = max(up, 0.95 * s)
+        sdn = hp('supsub_dn') * s
+        dn = max(sdn, base.d + 0.1 * s if is_op else sdn)
+        if up - sup.d - (sub.h - dn) < 0.2 * s:
+            dn = sup.d - up + sub.h + 0.2 * s
+        out.add(sup, out.w + 0.02 * s, up)
+        out.add(sub, base.w + 0.02 * s, -dn)
+        out.w = max(out.w + sup.w, base.w + sub.w) + 0.06 * s
+        out.h = max(out.h, up + sup.h)
+        out.d = max(out.d, dn + sub.d)
+    elif sup is not None:
+        up = max(hp('sup_min') * s, base.h - 0.6 * sup.h)
+        if not base.tall:
+            up = min(up, hp('sup_max') * s)
+        if primes:
+            up = max(up, 1.0 * s)
+        out.add(sup, out.w + 0.02 * s, up)
+        out.w += sup.w + 0.06 * s
+        out.h = max(out.h, up + sup.h)
+    elif sub is not None:
+        dn = hp('sub_drop_op' if is_op else 'sub_drop') * s
+        out.add(sub, out.w + 0.0 * s, -dn)
+        out.w += sub.w + 0.06 * s
+        out.d = max(out.d, dn + sub.d)
+    return out
+
+
+def cases_box(rows, st):
+    s = st.size
+    rows = [(r[0], (hlist([(c, 'ord') for c in r[1:]], st) if len(r) > 1 else None)) for r in rows]
+    lw = max(r[0].w for r in rows)
+    colx = lw + 1.3 * s
+    ys = []
+    y = 0.0
+    prev = None
+    for l, r in rows:
+        hh = max(l.h, r.h if r else 0, 1.1 * s)
+        dd = max(l.d, r.d if r else 0, 0.4 * s)
+        if prev is None:
+            y = 0.0
+        else:
+            y -= max(1.85 * s, prev + hh + 0.3 * s)
+        ys.append(y)
+        prev = dd
+    top = ys[0] + max(rows[0][0].h, 1.2 * s)
+    bot = ys[-1] - max(rows[-1][0].d, 0.45 * s)
+    mid = (top + bot) / 2
+    shift = HAND['axis'] * s - mid
+    inner = Box(colx + max((r[1].w if r[1] else 0) for r in rows), top + shift, -(bot + shift))
+    for (l, r), yy in zip(rows, ys):
+        inner.add(l, 0, yy + shift)
+        if r is not None:
+            inner.add(r, colx, yy + shift)
+    br = scaled_glyph('{', top + shift + 0.1 * s, bot + shift - 0.1 * s, st)
+    box = hcat(br, inner, 0.2 * s)
+    box.tall = True
+    return mark_box(box, 'cases')
+
+
+def matrix_box(rows, sst, dl, dr, st):
+    s = sst.size
+    ncol = max(len(r) for r in rows)
+    colw = [max((r[j].w if j < len(r) else 0) for r in rows) for j in range(ncol)]
+    gapx = 0.9 * s
+    W = sum(colw) + gapx * (ncol - 1)
+    ys = []
+    y = 0.0
+    for i, r in enumerate(rows):
+        hh = max([c.h for c in r] + [1.0 * s])
+        if i:
+            pd = max([c.d for c in rows[i - 1]] + [0.3 * s])
+            y -= max(1.7 * s, pd + hh + 0.25 * s)
+        ys.append(y)
+    top = ys[0] + max([c.h for c in rows[0]] + [1.1 * s])
+    bot = ys[-1] - max([c.d for c in rows[-1]] + [0.4 * s])
+    shift = HAND['axis'] * st.size - (top + bot) / 2
+    inner = Box(W, top + shift, -(bot + shift))
+    for r, yy in zip(rows, ys):
+        x = 0.0
+        for j in range(ncol):
+            if j < len(r):
+                inner.add(r[j], x + (colw[j] - r[j].w) / 2, yy + shift)
+            x += colw[j] + gapx
+    inner.tall = True
+    return mark_box(left_right(dl, inner, dr, st), 'matrix')
+
+
+def stack_box(rows, st):
+    lines = [hlist([(c, 'ord') for c in r], st) if len(r) > 1 else r[0] for r in rows]
+    if len(lines) == 1:
+        return lines[0]
+    return vstack(lines, st, gap=0.35, align='left')
+
+
+def math_atoms(src, st):
+    return MathParser(src).parse_list(st)
+
+
+def math_box(src, st):
+    return hlist(math_atoms(src, st), st)
+
+
+# --------------------------------------------------------------------------- text / paragraphs
+def parse_inline(s, bold=False, color=None):
+    """-> list of segments (kind, content, bold, color); kind in text/math/code.
+    Markup: **bold**, $math$, `code`, [[color|text]], backslash escapes \\$ \\* \\` \\[ \\] \\\\"""
+    segs = []
+    i = 0
+    buf = ''
+
+    def flush():
+        nonlocal buf
+        if buf:
+            segs.append(('text', buf, bold, color))
+            buf = ''
+    while i < len(s):
+        c = s[i]
+        if c == '\\' and i + 1 < len(s) and s[i + 1] in '$*`[]\\':
+            buf += s[i + 1]
+            i += 2
+            continue
+        if s.startswith('**', i):
+            flush()
+            bold = not bold
+            i += 2
+            continue
+        if s.startswith('[[', i):
+            j = s.find('|', i + 2)
+            k = find_close(s, i + 2)
+            if j != -1 and k != -1 and j < k:
+                flush()
+                cname = s[i + 2:j].strip()
+                segs.extend(parse_inline(s[j + 1:k], bold, color_by_name(cname)))
+                i = k + 2
+                continue
+        if c == '$':
+            j = i + 1
+            while j < len(s) and not (s[j] == '$' and s[j - 1] != '\\'):
+                j += 1
+            flush()
+            segs.append(('math', s[i + 1:j], bold, color))
+            i = j + 1
+            continue
+        if c == '`':
+            j = s.find('`', i + 1)
+            if j == -1:
+                j = len(s)
+            flush()
+            segs.append(('code', s[i + 1:j], bold, color))
+            i = j + 1
+            continue
+        buf += c
+        i += 1
+    flush()
+    return segs
+
+
+def find_close(s, start):
+    depth = 1
+    i = start
+    while i < len(s) - 1:
+        if s.startswith('[[', i):
+            depth += 1
+            i += 2
+            continue
+        if s.startswith(']]', i):
+            depth -= 1
+            if depth == 0:
+                return i
+            i += 2
+            continue
+        i += 1
+    return -1
+
+
+def word_box(word, size, bold, color):
+    """a word: its letters share an offset, a shear and a size.  The offset is the word's own share of the word-level
+    wobble; the rest is the line's smooth drift (line_drift), so the two together keep word_dy"""
+    box = Box(0.0, 0.0, 0.0)
+    wdy = rn(HAND['word_dy'] * math.sqrt(1.0 - min(1.0, max(0.0, HAND['drift_share'])))) * size
+    wsh = rn(HAND['word_shear'])
+    wsize = 1 + rn(HAND['word_size'])
+    for ch in word:
+        g = glyph_box(ch, size * wsize, bold, False, color)
+        for it in g.items:
+            it['sh'] += wsh
+        box.add(g, box.w, wdy)
+        box.w += g.w
+        box.h = max(box.h, g.h + wdy)
+        box.d = max(box.d, g.d - wdy)
+    clip_letter_gaps(box, size * wsize)
+    return box
+
+
+def clip_letter_gaps(box, size):
+    """move letters so that the ink gap between two neighbouring letters (or digits) stays inside gap_bounds"""
+    b = gap_bounds('letter', size)
+    if b is None:
+        return
+    shift, prev = 0.0, None
+    for it in box.items:
+        it['x'] += shift
+        if it['k'] != 'g':
+            prev = None
+            continue
+        if prev is not None and prev['v'].ch.isalnum() and it['v'].ch.isalnum():
+            g = ink_left(it) - ink_right(prev)
+            d = min(b[1], max(b[0], g)) - g
+            if d:
+                it['x'] += d
+                shift += d
+        prev = it
+    box.w += shift
+
+
+def clip_word_gap(a, b, gap, size):
+    """the gap before box b (after box a) so that the ink gap between the two words stays inside gap_bounds"""
+    bd = gap_bounds('word', size)
+    ga = [it for it in a.items if it['k'] == 'g']
+    gb = [it for it in b.items if it['k'] == 'g']
+    if bd is None or not ga or not gb:
+        return gap
+    ink = a.w - max(ink_right(it) for it in ga) + gap + min(ink_left(it) for it in gb)
+    return gap + min(bd[1], max(bd[0], ink)) - ink
+
+
+def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None):
+    """break text into unbreakable chunks with pre-gaps.
+    key (seed, block id, salt): reseed for every part (space, word, inline formula) from key + (part index, word
+    salt), so drawing one word anew changes only that word; wsalt(word, nth) -> that word's salt"""
+    if color is None:
+        color = C('body')
+    segs = parse_inline(text)
+    chunks = []
+    pending_gap = 0.0
+    glue = False
+    words = False          # the last chunk ends with a word of text (its gap to the next word is clipped)
+    pidx, occ = [0], {}
+
+    def part_key(word=None):
+        if key is None:
+            return
+        salt = 0
+        if word is not None and wsalt is not None:
+            occ[word] = occ.get(word, 0) + 1
+            salt = wsalt(word, occ[word])
+        keyed(*key, pidx[0], salt)
+        pidx[0] += 1
+
+    def space_w():
+        part_key()
+        return (HAND['word_space'] + rn(HAND['word_space_jitter'])) * size
+    for kind, content, bold, scol in segs:
+        bold = bold or bold_all
+        col = scol if scol is not None else color
+        if kind in ('text', 'code'):
+            parts = re.split(r'( +)', content)
+            for part in parts:
+                if part == '':
+                    continue
+                if part.startswith(' '):
+                    pending_gap = space_w()
+                    glue = False
+                    continue
+                part_key(norm_word(part))
+                wb = word_box(part, size, bold, col)
+                if glue and chunks:
+                    chunks[-1][0] = hcat(chunks[-1][0], wb, 0.0)
+                elif chunks:
+                    chunks.append([wb, clip_word_gap(chunks[-1][0], wb, pending_gap, size) if words else pending_gap])
+                else:
+                    chunks.append([wb, 0.0])
+                glue = True
+                words = True
+                pending_gap = 0.0
+        else:
+            part_key(norm_word(content))
+            st = St(size, False, bold, 0, col)
+            mc = hchunks(math_atoms(content, st), st)
+            for k, (bx, g) in enumerate(mc):
+                if k == 0:
+                    if glue and chunks:
+                        chunks[-1][0] = hcat(chunks[-1][0], bx, 0.03 * size)
+                    else:
+                        chunks.append([bx, pending_gap if chunks else 0.0])
+                else:
+                    chunks.append([bx, g])
+            glue = True
+            words = False
+            pending_gap = 0.0
+    return chunks
+
+
+def line_drift(xs):
+    """smooth vertical offsets (x-heights, + = up) of the words of one line at positions xs (x-heights): an AR(1)
+    series in x (an Ornstein-Uhlenbeck process) whose memory fades over drift_len, so the line wanders off the
+    rule and comes back.  Its spread is the drift's share of word_dy; each value is clipped at TRUNC sigma.
+    One draw per word, from the line's own key (render_sheet.draw_item, after the line tilt)."""
+    return ar1(xs, HAND['word_dy'] * math.sqrt(min(1.0, max(0.0, HAND['drift_share']))), HAND['drift_len'])
+
+
+NOM_ASC = 1.75
+NOM_DEP = 0.75
+
+
+class Line:
+    def __init__(self, items, indent, asc, dep):
+        self.items, self.indent, self.asc, self.dep = items, indent, asc, dep
+
+
+def break_lines(chunks, width, indent_first=0.0, indent=0.0):
+    lines = []
+    cur = []
+    x = 0.0
+    ind = indent_first
+    avail = width - ind
+
+    def flush():
+        nonlocal cur
+        asc = NOM_ASC
+        dep = NOM_DEP
+        for (xx, b) in cur:
+            if b.tall:
+                asc = max(asc, b.h + 0.1)
+                dep = max(dep, b.d + 0.05)
+            else:
+                asc = max(asc, b.h - 0.2)
+                dep = max(dep, b.d - 0.55)
+        lines.append(Line(cur, ind, asc, dep))
+        cur = []
+    for b, gap in chunks:
+        if cur and x + gap + b.w > avail:
+            flush()
+            x = 0.0
+            ind = indent
+            avail = width - ind
+            gap = 0.0
+        if not cur:
+            gap = 0.0
+        if b.w > avail and not cur:       # squeeze an over-wide chunk
+            f = avail / b.w
+            nb = Box(avail, b.h, b.d)
+            nb.tall = b.tall
+            for it in b.items:
+                it2 = dict(it)
+                it2['x'] = it['x'] * f
+                it2['marks'] = it.get('marks', ()) + ('squeezed',)
+                if it['k'] == 'g':
+                    it2['sx'] = it['sx'] * f
+                else:
+                    it2['pts'] = [(px * f, py) for px, py in it['pts']]
+                nb.items.append(it2)
+            b = nb
+        cur.append((x + gap, b))
+        x += gap + b.w
+    if cur:
+        flush()
+    return lines
+
+
+# --------------------------------------------------------------------------- document model (markup)
+def load_blocks(path_or_text, spans=None):
+    """Parse the content markup (see references/markup.md) from a file, or from text.
+    spans: a list that receives each block's source line range (first, last + 1), 0-based, parallel to the blocks"""
+    if os.path.exists(path_or_text):
+        text = open(path_or_text, encoding='utf-8').read()
+    else:
+        text = path_or_text
+    return parse_blocks(text, spans)
+
+
+def ordinal_ids(blocks):
+    """element ids 1, 2, 3, ... for the content blocks, None for structural ones (pgap, space, colbreak)"""
+    ids, n = [], 0
+    for b in blocks:
+        if b[0] in CONTENT_KINDS:
+            n += 1
+            ids.append(n)
+        else:
+            ids.append(None)
+    return ids
+
+
+def parse_blocks(text, spans=None):
+    """the blocks of markup text (load_blocks); spans as there"""
+    para = []
+    lines = text.split('\n')
+    if spans is None:
+        spans = []
+    spans.clear()
+    pstart = [0]
+
+    class _Blocks(list):          # records the source lines of every block as it is appended
+        def append(self, b):
+            if b[0] == 'para':
+                spans.append((pstart[0], i + 1 if hard[0] else i))
+            elif b[0] == 'display':
+                spans.append((dstart[0], i))
+            else:
+                spans.append((i, i + 1))
+            list.append(self, b)
+    blocks = _Blocks()
+    hard, dstart = [False], [0]
+
+    def endpara():
+        nonlocal para
+        if para:
+            blocks.append(('para', ' '.join(para)))
+            para = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i].rstrip()
+        s = ln.strip()
+        if s.startswith('%%'):           # markup comment
+            i += 1
+            continue
+        if s == '':
+            endpara()
+            blocks.append(('pgap',))
+            i += 1
+            continue
+        if s in ('[colbreak]', '[columnbreak]'):
+            endpara()
+            blocks.append(('colbreak',))
+            i += 1
+            continue
+        m = re.match(r'^\[space\s+([\d.]+)\]$', s)
+        if m:
+            endpara()
+            blocks.append(('space', float(m.group(1))))
+            i += 1
+            continue
+        if ln.startswith('== '):
+            endpara()
+            blocks.append(('section', ln[3:]))
+            i += 1
+            continue
+        if ln.startswith('-- '):
+            endpara()
+            blocks.append(('subsec', ln[3:]))
+            i += 1
+            continue
+        if ln.startswith('** '):
+            endpara()
+            blocks.append(('bhead', ln[3:]))
+            i += 1
+            continue
+        if ln.startswith('* ') or ln.startswith('- '):
+            endpara()
+            blocks.append(('bullet', ln[2:]))
+            i += 1
+            continue
+        m = re.match(r'^(\d+|[a-z])[.)] (.*)$', ln)
+        if m:
+            endpara()
+            blocks.append(('num', m.group(1), m.group(2)))
+            i += 1
+            continue
+        if ln.startswith('$$'):
+            endpara()
+            dstart[0] = i
+            disp = []
+            while i < len(lines) and lines[i].startswith('$$'):
+                l2 = lines[i]
+                if l2.startswith('$$>'):
+                    disp.append(('right', l2[3:].strip()))
+                elif l2.startswith('$$<'):
+                    disp.append(('left', l2[3:].strip()))
+                else:
+                    disp.append(('center', l2[2:].strip()))
+                i += 1
+            blocks.append(('display', disp))
+            continue
+        if s.startswith('[fig '):
+            endpara()
+            parts = s[1:-1].split()
+            opts = {'crop': None, 'trim': True}
+            fn = parts[1]
+            fracw = 0.8
+            for p in parts[2:]:
+                if p.startswith('crop='):
+                    opts['crop'] = tuple(int(float(v)) for v in p[5:].split(','))
+                elif p.startswith('trim='):
+                    opts['trim'] = p[5:] not in ('0', 'false', 'no')
+                else:
+                    try:
+                        fracw = float(p)
+                    except ValueError:
+                        pass
+            blocks.append(('fig', fn, fracw, opts))
+            i += 1
+            continue
+        if s.endswith('\\\\'):            # hard line break: 'text \\' ends the paragraph without a gap
+            if not para:
+                pstart[0] = i
+            para.append(s[:-2].rstrip())
+            hard[0] = True
+            endpara()
+            hard[0] = False
+            i += 1
+            continue
+        if not para:
+            pstart[0] = i
+        para.append(s)
+        i += 1
+    endpara()
+    return list(blocks)
+
+
+class Item:
+    def __init__(self, kind, **kw):
+        self.kind = kind
+        self.bid = self.li = None
+        self.__dict__.update(kw)
+
+
+FIG_DIRS = ['.']
+FIGS = {}
+
+
+def fig_image(fn, opts=None):
+    opts = opts or {}
+    key = (fn, opts.get('crop'), opts.get('trim', True))
+    if key in FIGS:
+        return FIGS[key]
+    path = None
+    for d in FIG_DIRS:
+        p = os.path.join(d, fn)
+        if os.path.exists(p):
+            path = p
+            break
+    if path is None:
+        raise FileNotFoundError(f'figure {fn!r} not found in {FIG_DIRS}')
+    im = Image.open(path)
+    if im.mode in ('RGBA', 'LA', 'P'):
+        im = im.convert('RGBA')
+        bg = Image.new('RGBA', im.size, (255, 255, 255, 255))
+        bg.alpha_composite(im)
+        im = bg
+    im = im.convert('RGB')
+    if opts.get('crop'):
+        im = im.crop(opts['crop'])
+    elif opts.get('trim', True):
+        a = np.asarray(im.convert('L'))
+        ys, xs = np.where(a < 245)
+        if len(xs):
+            p = 4
+            im = im.crop((max(0, xs.min() - p), max(0, ys.min() - p), min(a.shape[1], xs.max() + p + 1),
+                          min(a.shape[0], ys.max() + p + 1)))
+    FIGS[key] = im
+    return im
+
+
+def habit_room(colw):
+    """extra line spacing for a writer whose lines wobble/tilt more than the defaults assume.  The word-level wobble
+    is two clipped parts, the word's own and the line's drift: together they reach (sqrt(1-s) + sqrt(s)) * word_dy
+    (s = drift_share), up to 1.41 times what one part alone reached.  Small for the default habits."""
+    D, H = DEFAULT_HAND, HAND
+    s = min(1.0, max(0.0, H['drift_share']))
+    reach = H['word_dy'] * (math.sqrt(1.0 - s) + math.sqrt(s))
+    return (max(0.0, H['line_tilt'] - D['line_tilt']) * colw * 0.7 + 1.5 * max(0.0, reach - D['word_dy'])
+            + 1.0 * max(0.0, H['jit_y'] - D['jit_y']) + 2.0 * max(0.0, H['word_size'] - D['word_size']))
+
+
+# --------------------------------------------------------------------------- edits and keyed randomness
+# With block ids (render_sheet.py), every content block, every part of a paragraph (word, space, inline formula) and
+# every display line draws from its own generator, keyed by (seed, block id, salt, ...).  Editing one place then
+# leaves the draws everywhere else unchanged.  Without ids, one generator runs through the sheet in order (the old
+# behaviour, relied on by calibrate.py, plan_template.py, qa.py math, imagegen.py and selftest.py).
+CUR_BID = None          # id of the block being shaped ('variant' edits for one block)
+FORCE = {}              # {(block id or None, ch): glyph id} from 'variant' edits
+KIND_ALIAS = {'subsection': 'subsec', 'heading': 'bhead', 'paragraph': 'para', 'formula': 'display',
+              'figure': 'fig', 'numbered': 'num'}
+CONTENT_KINDS = ('section', 'subsec', 'bhead', 'para', 'bullet', 'num', 'display', 'fig')
+
+
+def keyed(*key):
+    """reseed the generator from a key and forget the last variant choices (repeat avoidance)"""
+    global RNG
+    RNG = np.random.default_rng([int(k) % (1 << 32) for k in key])
+    if LIB is not None:
+        LIB.last = {}
+
+
+def norm_word(w):
+    """a word as edits name it: without surrounding punctuation"""
+    return w.strip('.,;:!?()[]"\'$ ') or w
+
+
+class Look:
+    """presentation edits (hwcs/edits.json, see references/edits.md), compiled for the layout.
+    Ops whose block id is not in ids are listed in .orphans (index into ops) and not applied."""
+
+    def __init__(self, ops=(), ids=None):
+        self.color, self.kcolor, self.scale, self.before, self.after = {}, {}, {}, {}, {}
+        self.brk, self.figw, self.salt, self.wsalt, self.force = {}, {}, {}, {}, {}
+        self.orphans = []
+        known = None if ids is None else set(i for i in ids if i is not None)
+        for n, op in enumerate(ops or ()):
+            o, i = op.get('op'), op.get('id')
+            if i is not None and known is not None and i not in known:
+                self.orphans.append(n)
+                continue
+            if o == 'color':
+                if i is not None:
+                    self.color[i] = op['color']
+                elif op.get('kind'):
+                    self.kcolor[KIND_ALIAS.get(op['kind'], op['kind'])] = op['color']
+            elif o == 'size':
+                self.scale[i] = float(op['scale'])
+            elif o == 'space':
+                if op.get('before') is not None:
+                    self.before[i] = float(op['before'])
+                if op.get('after') is not None:
+                    self.after[i] = float(op['after'])
+            elif o == 'break':
+                self.brk[i] = op.get('before', 'column')
+            elif o == 'figure':
+                self.figw[i] = float(op['width'])
+            elif o == 'reroll':
+                if op.get('line'):
+                    k = (i, '#line', int(op['line']))
+                    self.wsalt[k] = self.wsalt.get(k, 0) + 1
+                elif op.get('word'):
+                    k = (i, norm_word(op['word']), op.get('nth'))
+                    self.wsalt[k] = self.wsalt.get(k, 0) + 1
+                else:
+                    self.salt[i] = self.salt.get(i, 0) + 1
+            elif o == 'variant':
+                self.force[(i, CHAR_MAP.get(op['char'], op['char']))] = op['glyph']
+
+    def word_salt(self, bid):
+        def f(word, nth):
+            return self.wsalt.get((bid, word, nth), 0) + self.wsalt.get((bid, word, None), 0)
+        return f if any(k[0] == bid for k in self.wsalt) else None
+
+    def line_salt(self, bid, src, j):
+        """salt of display line j (0-based): rerolled by its LaTeX source or by {"line": j + 1}"""
+        return self.wsalt.get((bid, norm_word(src), None), 0) + self.wsalt.get((bid, '#line', j + 1), 0)
+
+
+def block_color(look, bid, kind, role):
+    c = look.color.get(bid) if bid is not None else None
+    c = c or look.kcolor.get(kind)
+    return color_by_name(c) if c else C(role)
+
+
+def shape_blocks(blocks, seed, ids=None, look=None):
+    """everything about the blocks that does not depend on the column width: words, formulas, marks, figures.
+    ids: block ids parallel to blocks (None for structural blocks) - turns on keyed randomness; look: Look()"""
+    global RNG, CUR_BID, FORCE
+    RNG = np.random.default_rng(seed)
+    LIB.last = {}
+    look = look or Look()
+    FORCE = look.force
+    sz = STYLE['sizes']
+    shapes = []
+    for bi, b in enumerate(blocks):
+        k = b[0]
+        if k not in CONTENT_KINDS:
+            shapes.append({'k': k, 'b': b})
+            continue
+        bid = ids[bi] if ids is not None else None
+        CUR_BID = bid
+        salt = look.salt.get(bid, 0)
+        key = None
+        if bid is not None:
+            key = (seed, bid, salt)
+            keyed(*key)
+        sc = look.scale.get(bid, 1.0) if bid is not None else 1.0
+        sh = {'k': k, 'bid': bid, 'sc': sc, 'brk': look.brk.get(bid), 'before': look.before.get(bid),
+              'after': look.after.get(bid)}
+        ws = look.word_salt(bid) if bid is not None else None
+        if k in ('section', 'subsec', 'bhead'):
+            role = {'section': 'section', 'subsec': 'subsection', 'bhead': 'bhead'}[k]
+            sh['chunks'] = para_chunks(b[1], size=sz[role] * sc, color=block_color(look, bid, k, role),
+                                       bold_all=True, key=key, wsalt=ws)
+        elif k == 'para':
+            sh['chunks'] = para_chunks(b[1], size=sc, color=block_color(look, bid, k, 'body'), key=key, wsalt=ws)
+        elif k in ('bullet', 'num'):
+            col = block_color(look, bid, k, 'body')
+            if k == 'bullet':
+                sh['mark'] = glyph_box('•', 1.25 * sc, False, False, col)
+                sh['ind'] = 1.15 * sc
+                text = b[1]
+            else:
+                sh['mark'] = word_box(b[1] + '.', sc, False, col)
+                sh['ind'] = 1.45 * sc
+                text = b[2]
+            sh['chunks'] = para_chunks(text, size=sc, color=col, key=key, wsalt=ws)
+        elif k == 'display':
+            st = St(sc, True, False, 0, block_color(look, bid, k, 'body'))
+            boxes = []
+            for j, (al, src) in enumerate(b[1]):
+                if key:
+                    keyed(*key, j, look.line_salt(bid, src, j))
+                boxes.append((al, math_box(src, st)))
+            sh['boxes'] = boxes
+        elif k == 'fig':
+            sh['im'] = fig_image(b[1], b[3])
+            sh['frac'] = look.figw.get(bid, b[2]) if bid is not None else b[2]
+            sh['file'] = b[1]
+        shapes.append(sh)
+    CUR_BID = None
+    return shapes
+
+
+def squeeze(bx, width):
+    """a box squeezed horizontally to width"""
+    f = width / bx.w
+    nb = Box(width, bx.h, bx.d)
+    nb.tall = bx.tall
+    for it in bx.items:
+        it2 = dict(it)
+        it2['x'] = it['x'] * f
+        it2['marks'] = it.get('marks', ()) + ('squeezed',)
+        if it['k'] == 'g':
+            it2['sx'] = it['sx'] * f
+        else:
+            it2['pts'] = [(px * f, py) for px, py in it['pts']]
+        nb.items.append(it2)
+    return nb
+
+
+def items_from_shapes(shapes, colw, warn_squeeze=True):
+    """line breaking, squeezing, figure sizes and gaps for a column width (in x-heights).
+    Items of content blocks carry .bid (block id or None) and .li (line index within the block)."""
+    items = []
+    LEAD = STYLE['leading'] + habit_room(colw)
+    for sh in shapes:
+        k = sh['k']
+        if k == 'pgap':
+            items.append(Item('gap', h=0.22))
+            continue
+        if k == 'space':
+            items.append(Item('gap', h=sh['b'][1]))
+            continue
+        if k == 'colbreak':
+            items.append(Item('colbreak'))
+            continue
+        if k not in CONTENT_KINDS:
+            continue
+        bid, sc = sh['bid'], sh['sc']
+        if sh['brk']:
+            items.append(Item('pagebreak' if sh['brk'] == 'page' else 'colbreak'))
+        if sh['before']:
+            items.append(Item('gap', h=sh['before']))
+        new = []
+        if k == 'section':
+            new.append(Item('gap', h=0.55 * sc))
+            for ln in break_lines(sh['chunks'], colw):
+                new.append(Item('line', line=ln, keep=3, lead=LEAD * 1.18 * sc))
+            new.append(Item('rule', h=0.3, keep=3))
+        elif k == 'subsec':
+            new.append(Item('gap', h=0.38 * sc))
+            for ln in break_lines(sh['chunks'], colw):
+                new.append(Item('line', line=ln, keep=2, lead=LEAD * 1.03 * sc))
+        elif k == 'bhead':
+            new.append(Item('gap', h=0.12 * sc))
+            for ln in break_lines(sh['chunks'], colw):
+                new.append(Item('line', line=ln, keep=2, lead=LEAD * sc))
+        elif k == 'para':
+            for ln in break_lines(sh['chunks'], colw):
+                new.append(Item('line', line=ln, keep=0, lead=LEAD * sc))
+        elif k in ('bullet', 'num'):
+            ind = sh['ind']
+            lines = break_lines(sh['chunks'], colw, indent_first=ind, indent=ind)
+            lines[0].items.insert(0, (-ind + 0.15 * sc, sh['mark']))
+            for ln in lines:
+                new.append(Item('line', line=ln, keep=0, lead=LEAD * sc))
+        elif k == 'display':
+            boxes = sh['boxes']
+            multi = any(al == 'right' for al, _ in boxes)
+            for j, (al, bx) in enumerate(boxes):
+                if multi and al == 'center':
+                    al = 'left'
+                sq = False
+                if bx.w > colw:       # too wide: squeeze horizontally (QA should flag; better to split it)
+                    bx = squeeze(bx, colw)
+                    sq = True
+                    if warn_squeeze:
+                        warn('unknown_cmd', '[display squeezed to fit column]')
+                new.append(Item('display', box=bx, align=al, pad_top=(0.35 if j == 0 else 0.3) * sc,
+                                pad_bot=(0.35 if j == len(boxes) - 1 else 0.05) * sc, squeezed=sq))
+        elif k == 'fig':
+            im = sh['im']
+            w = colw * sh['frac']
+            h = w * im.size[1] / im.size[0]
+            new.append(Item('fig', im=im, w=w, h=h, file=sh['file']))
+        li = 0
+        for it in new:
+            it.bid = bid
+            if it.kind != 'gap':
+                it.li = li
+                li += 1
+        items += new
+        if sh['after']:
+            items.append(Item('gap', h=sh['after']))
+    return items
+
+
+def build_items(blocks, colw, seed, ids=None, look=None):
+    return items_from_shapes(shape_blocks(blocks, seed, ids, look), colw)
+
+
+def item_height(it):
+    if it.kind in ('gap', 'rule'):
+        return it.h
+    if it.kind == 'line':
+        ln = it.line
+        return max(it.lead, ln.asc + ln.dep + 0.25)
+    if it.kind == 'display':
+        return it.pad_top + it.box.h + it.box.d + it.pad_bot
+    if it.kind == 'fig':
+        return it.h + 0.7
+    return 0
+
+
+def paginate(items, colh, ncol=1):
+    """items -> columns [[(y, item), ...], ...]; ncol (columns per page) is needed for page breaks"""
+    cols = [[]]
+    y = 0.0
+    i = 0
+    n = len(items)
+    while i < n:
+        it = items[i]
+        if it.kind in ('colbreak', 'pagebreak'):
+            if cols[-1]:
+                cols.append([])
+                y = 0.0
+            if it.kind == 'pagebreak':
+                while (len(cols) - 1) % ncol:
+                    cols.append([])
+            i += 1
+            continue
+        h = item_height(it)
+        if it.kind == 'gap' and not cols[-1]:
+            i += 1
+            continue
+        need = h
+        keep = getattr(it, 'keep', 0)
+        if keep:
+            j = i + 1
+            c = 0
+            while j < n and c < keep:
+                need += item_height(items[j])
+                if items[j].kind in ('line', 'display', 'fig'):
+                    c += 1
+                j += 1
+        if y + need > colh and cols[-1]:
+            cols.append([])
+            y = 0.0
+            if it.kind == 'gap':
+                i += 1
+                continue
+        cols[-1].append((y, it))
+        y += h
+        i += 1
+    return cols
+
+
+# --------------------------------------------------------------------------- rendering
+def src_alpha(v, bold):
+    """Glyph alpha, padded BEFORE rotation / shear (unpadded glyphs lose crossbars and edges)."""
+    key = ('b', bold)
+    if key not in v.cache:
+        A = v.A
+        if bold:
+            r = max(1, int(round(0.045 * v.ppu)))
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+            pad = r + 1 + max(4, int(0.1 * v.ppu))
+            A = cv2.copyMakeBorder(A, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+            A = cv2.dilate(A, k)
+            A = cv2.GaussianBlur(A, (3, 3), 0.6)
+        else:
+            pad = max(4, int(0.1 * v.ppu))
+            A = cv2.copyMakeBorder(A, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+        v.cache[('pad', bold)] = pad
+        v.cache[key] = A
+    return v.cache[key], v.cache[('pad', bold)]
+
+
+class Canvas:
+    def __init__(self, W, H, XH):
+        self.W, self.H, self.XH = W, H, XH
+        self.layers = {}
+        self.dirty = {}               # per layer: [x0, y0, x1, y1] of everything drawn into it
+        self.rgb = np.full((H, W, 3), 255, np.uint8)
+
+    def layer(self, color):
+        color = tuple(color) if color is not None else (0, 0, 0)
+        if color not in self.layers:
+            self.layers[color] = np.zeros((self.H, self.W), np.uint8)
+            self.dirty[color] = [self.W, self.H, 0, 0]
+        return self.layers[color]
+
+    def blend(self, color, x0, y0, patch):
+        ph, pw = patch.shape
+        x1, y1 = x0 + pw, y0 + ph
+        cx0, cy0 = max(0, x0), max(0, y0)
+        cx1, cy1 = min(self.W, x1), min(self.H, y1)
+        if cx1 <= cx0 or cy1 <= cy0:
+            return
+        L = self.layer(color)
+        d = self.dirty[tuple(color) if color is not None else (0, 0, 0)]
+        d[0], d[1], d[2], d[3] = min(d[0], cx0), min(d[1], cy0), max(d[2], cx1), max(d[3], cy1)
+        sub = patch[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0]
+        np.maximum(L[cy0:cy1, cx0:cx1], sub, out=L[cy0:cy1, cx0:cx1])
+
+    def glyph(self, it, X, Y):
+        """X,Y: page px of the box origin (baseline)."""
+        v = it['v']
+        XH = self.XH
+        A, pad = src_alpha(v, it['bold'])
+        k = XH * it['s'] / v.ppu
+        kx, ky = k * it['sx'], k * it['sy']
+        tw, th = max(1, int(round(A.shape[1] * kx))), max(1, int(round(A.shape[0] * ky)))
+        Ar = cv2.resize(A, (tw, th), interpolation=cv2.INTER_AREA if kx < 1 else cv2.INTER_LINEAR)
+        fx, fy = tw / A.shape[1], th / A.shape[0]
+        vb = (v.base + pad) * fy
+        cx = tw / 2.0
+        ax = X + (it['x']) * XH + cx - pad * fx
+        ay = Y - it['y'] * XH
+        th_r = math.radians(it['rot'])
+        c, s = math.cos(th_r), math.sin(th_r)
+        shv = it['sh']
+        M = np.array([[c, -s], [s, c]]) @ np.array([[1, -shv], [0, 1]])
+        anc = np.array([cx, vb])
+        corners = np.array([[0, 0], [tw, 0], [0, th], [tw, th]], float) - anc
+        tc = corners @ M.T + np.array([ax, ay])
+        px0, py0 = int(math.floor(tc[:, 0].min())) - 1, int(math.floor(tc[:, 1].min())) - 1
+        px1, py1 = int(math.ceil(tc[:, 0].max())) + 1, int(math.ceil(tc[:, 1].max())) + 1
+        t = np.array([ax - px0, ay - py0]) - M @ anc
+        Mf = np.hstack([M, t[:, None]]).astype(np.float32)
+        patch = cv2.warpAffine(Ar, Mf, (px1 - px0, py1 - py0), flags=cv2.INTER_LINEAR, borderValue=0)
+        self.blend(it['color'], px0, py0, (np.clip(patch, 0, 1) * 255).astype(np.uint8))
+
+    def stroke(self, it, X, Y):
+        from hwcs_synth import catmull, resample
+        XH = self.XH
+        pts = np.array([(X + px * XH, Y - py * XH) for px, py in it['pts']], float)
+        P = resample(catmull(pts, 16), 0.7) if len(pts) >= 2 else pts
+        SSf = 3
+        thick, thin = it['thick'] * XH, it['thin'] * XH
+        x0, y0 = int(P[:, 0].min() - thick * 2 - 3), int(P[:, 1].min() - thick * 2 - 3)
+        x1, y1 = int(P[:, 0].max() + thick * 2 + 3), int(P[:, 1].max() + thick * 2 + 3)
+        can = np.zeros(((y1 - y0) * SSf, (x1 - x0) * SSf), np.uint8)
+        d = np.diff(P, axis=0)
+        L = np.linalg.norm(d, axis=1) + 1e-9
+        dirs = np.vstack([d / L[:, None], (d / L[:, None])[-1:]])
+        down = np.clip(dirs[:, 1], 0, 1)
+        w = thin + (thick - thin) * down ** 0.8
+        cum = np.r_[0, np.cumsum(L)]
+        tot = cum[-1] + 1e-9
+        ta = np.clip(cum / max(2.0, 0.1 * tot), 0, 1)
+        tb = np.clip((tot - cum) / max(2.0, 0.15 * tot), 0, 1)
+        w = w * (0.85 + 0.15 * ta) * (0.8 + 0.2 * tb)     # a pen: the ends stay round, a little lighter
+        F = 16                                            # sub-pixel centres and radii (cv2 shift=4)
+        for (px, py), ww in zip(P, w):
+            cv2.circle(can, (int(round((px - x0) * SSf * F)), int(round((py - y0) * SSf * F))),
+                       max(F, int(round(ww * SSf / 2 * F))), 255, -1, cv2.LINE_AA, 4)
+        patch = cv2.resize(can, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
+        self.blend(it['color'], x0, y0, patch)
+
+    def draw_box(self, box, X, Y):
+        for it in box.items:
+            if it['k'] == 'g':
+                self.glyph(it, X, Y)
+            else:
+                self.stroke(it, X, Y)
+
+    def image(self, im, x, y, w, h):
+        im2 = im.resize((max(1, int(w)), max(1, int(h))), Image.LANCZOS)
+        a = np.asarray(im2)
+        y0, x0 = int(y), int(x)
+        hh, ww = a.shape[:2]
+        hh, ww = min(hh, self.H - y0), min(ww, self.W - x0)
+        self.rgb[y0:y0 + hh, x0:x0 + ww] = np.minimum(self.rgb[y0:y0 + hh, x0:x0 + ww], a[:hh, :ww])
+
+    def compose(self):
+        """the page: every colour layer blended over the white page and the figures, in integers and only inside
+        the box each layer was drawn in.  For one layer this is exactly round(out * (1 - a) + colour * a), as the
+        float blend (compose_float) gives; where two colours overlap a value can differ by 1 from it."""
+        out = self.rgb.copy()
+        for col, L in self.layers.items():
+            x0, y0, x1, y1 = self.dirty[col]
+            if x1 <= x0 or y1 <= y0:
+                continue
+            a = L[y0:y1, x0:x1]
+            o = out[y0:y1, x0:x1]
+            X = cv2.multiply(o, cv2.merge([255 - a] * 3), dtype=cv2.CV_16U)        # out * (255 - a)
+            if any(col):
+                X = cv2.add(X, cv2.multiply(cv2.merge([a] * 3), tuple(float(c) for c in col) + (0.0,),
+                                            dtype=cv2.CV_16U))                  # + colour * a
+            o[...] = cv2.multiply(X, 1, scale=1 / 255.0, dtype=cv2.CV_8U)           # / 255, rounded
+        return out
+
+    def compose_float(self):
+        """the earlier float blend of compose() (for tests)"""
+        out = self.rgb.astype(np.float32)
+        for col, L in self.layers.items():
+            a = L.astype(np.float32)[..., None] / 255.0
+            out = out * (1 - a) + np.array(col, np.float32) * a
+        return np.clip(out + 0.5, 0, 255).astype(np.uint8)

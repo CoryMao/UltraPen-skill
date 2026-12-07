@@ -1,0 +1,5 @@
+numpy>=1.22
+opencv-python-headless>=4.5
+pillow>=9.0
+pymupdf>=1.24.3
+requests>=2.25   # only for imagegen.py run (API fallback)
