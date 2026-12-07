@@ -181,6 +181,10 @@ airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.
    - a habit that looks off on the sheet: override it in `config.json` -> `"hand"`;
    - letters that bounce in size or height more than the user wants (their own natural lines may
      wobble a lot): `config.json` -> `"neat": 0.5` (0 as measured, 1 none).
+   - strokes: every glyph is drawn with the writer's one pen width whatever its size (`"pen":
+     "even"`); `**bold**` text gets a highlighter stroke behind normal writing (`"bold":
+     "highlight"`; `"heavy"` thickens the strokes instead, `"plain"` drops it). Black-and-white
+     print: the highlighter prints light grey; `"bold": "heavy"` may read better.
 4. The user reads the final pages (they know the content best); fix what they report the same way.
    A full proofread on request: `qa.py tiles --report hwcs/out/report.json`. The checklist is in
    [references/pitfalls.md](references/pitfalls.md).

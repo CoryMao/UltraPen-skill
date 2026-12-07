@@ -24,6 +24,10 @@ One block per line. Consecutive plain lines join into one paragraph (like Markdo
 Inline: `**bold**`, `$x^2$` math, `` `code` ``, `[[#d01c1c|coloured text]]` (or `[[name|..]]` from
 `palette`/`colors`). Escapes: `\$ \* \` \[ \] \\`.
 
+`**bold**` in text (and `\textbf` from LaTeX) is written in the normal pen with a highlighter stroke behind
+it (`"bold": "highlight"`, colour `colors.highlight`): fake-bold handwriting looks unnatural. Headings and
+`\mathbf` stay heavy.
+
 ### Math (LaTeX subset, rendered in the user's handwriting)
 
 Supported:
@@ -65,12 +69,15 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
   "xh_range_mm": [0.6, 3.0],     // handwriting x-height search range
   "search_steps": 14,
   "colors": {"body": "#000000", "section": "#493878", "subsection": "#493878", "bhead": "#000000",
-             "rule": "#000000", "header": "#000000"},
+             "rule": "#000000", "header": "#000000", "highlight": "#ffe45c"},
   "palette": {"accent": "#d01c1c"},            // names usable in [[accent|text]] and \textcolor{accent}
   "sizes": {"section": 1.32, "subsection": 1.1, "bhead": 1.0},
   "leading": 2.78,               // line spacing in x-heights
   "seed": 11, "render_seed": 99, // change to get a different random handwriting realisation
   "neat": 0,                     // 0..1: tidier than the writer measured: size and baseline wobble times (1 - neat)
+  "bold": "highlight",           // **bold** text: "highlight" (highlighter behind normal writing), "heavy", "plain"
+  "pen": "even",                 // "even": one pen width at every size (scripts, headings, rescaled variants);
+                                 // "scaled": strokes grow and shrink with each glyph (the old look)
   "hand": {}                     // override single handwriting habits (below), e.g. {"word_space": 0.9}
 }
 ```

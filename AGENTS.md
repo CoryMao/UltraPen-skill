@@ -71,7 +71,7 @@ Read `ultrapen/SKILL.md` and follow it from step 0. In short:
   ```bash
   python3 ultrapen/scripts/selftest.py
   python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
-  python3 tests/test_align.py
+  python3 tests/test_align.py && python3 tests/test_pen.py
   python3 tests/test_sheet_first.py          # about 1 minute
   ```
 
