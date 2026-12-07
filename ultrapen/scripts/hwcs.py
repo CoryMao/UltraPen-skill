@@ -213,7 +213,8 @@ def coverage(st):
               'only if the user asks for it (SKILL.md step 5)')
     else:
         print('   every character of the sheet is in the library')
-        print('\nNEXT: look at the library check image if one was listed above, then: hwcs.py render')
+        print('\nNEXT: look at the library check image if one was listed above and at the alignment review '
+              '(lib/review/align*.png), then: hwcs.py render')
     return missing
 
 

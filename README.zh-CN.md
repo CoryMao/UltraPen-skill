@@ -226,6 +226,7 @@ python3 -m pip install -r ultrapen/requirements.txt
 python3 ultrapen/scripts/selftest.py   # 约 20 秒
 python3 tests/test_sheet_first.py                    # 约 1 分钟，加 --paper Letter 测 US Letter
 python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
+python3 tests/test_align.py                         # 约 30 秒
 ```
 
 测试用字体字形模拟一位书写者并预设书写习惯，检查整个流程能把这些习惯测回来。欢迎提 Issue 和 PR；

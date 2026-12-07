@@ -423,17 +423,25 @@ def check_sheet(libdir, findings, out_png, U=36, rows_per_sheet=14):
 
 
 def report_check(libdir, out_png=None):
-    """run check_library, write LIB/review/check.json + check.png and print what to look at"""
+    """align the variants (hwcs_align.normalize), run check_library, write LIB/review/check.json + check.png
+    and align.png, and print what to look at"""
     import time
+    import hwcs_align as AL
     if not os.path.exists(os.path.join(libdir, 'index.json')):
         raise SystemExit(f'{libdir}: not a glyph-library folder (unzip a library zip first)')
+    AL.normalize(libdir, log=print)
     t0 = time.time()
     findings, info = check_library(libdir)
     rev = os.path.join(libdir, 'review')
     os.makedirs(rev, exist_ok=True)
     for old in os.listdir(rev):
-        if old.startswith('check') and old.endswith('.png'):
+        if (old.startswith('check') or old.startswith('align')) and old.endswith('.png'):
             os.remove(os.path.join(rev, old))
+    align = AL.align_sheet(libdir, os.path.join(rev, 'align.png'))
+    print('alignment review:', ', '.join(align))
+    print('  every letter, capital, digit and tail letter on its guide lines (grey: where its box put it). '
+          'One that still sits too high or low, or is too big or small for its row: '
+          'libtool.py adjust LIB ID --up 0.1 / --scale 0.9 (or disable it)')
     json.dump({'findings': findings, **info}, open(os.path.join(rev, 'check.json'), 'w', encoding='utf-8'),
               ensure_ascii=False, indent=1)
     print(f'library check: {info["variants"]} variants compared ({time.time() - t0:.1f}s)')

@@ -124,6 +124,21 @@ copies (black) and the character it looks like (blue). Decide every row:
 - wrong, cut or ugly: `python3 "$SKILL/scripts/libtool.py" disable hwcs/lib <id> ...`
 - fine (another way of writing it): `libtool.py ok hwcs/lib <id> ...` - not shown again.
 
+**Alignment: one more image**, `hwcs/lib/review/align*.png`. Writers rarely keep every box on the
+guide lines: capitals on one page twice as tall as on another, a `p` lifted so its tail ends on the
+solid line. On the sheet such variants make letters jump up and down and change size. The library
+check therefore first aligns every variant with its kind (x-height letters, tall letters, capitals,
+digits, letters with tails): the bottom on the baseline, the height pulled toward the writer's usual
+height, a tail letter's top at the x-height. Only `index.json` changes; `libtool.py align hwcs/lib
+--off` undoes it. The image shows every variant on its guide lines (red baseline, blue x-height,
+green the row's usual height), numbered, in grey where its box had it. Look along each row like a
+reader would: one that still sits clearly higher or lower than the others, or looks clearly bigger
+or smaller, gets
+- `python3 "$SKILL/scripts/libtool.py" adjust hwcs/lib <id> --up 0.1` (x-heights; negative = lower)
+  and/or `--scale 0.9`; `--reset` drops the correction. Kept when the library is aligned again.
+- or `libtool.py disable hwcs/lib <id>` when it is also badly written.
+Then view the image again. Natural variation is fine; only fix what a reader would notice.
+
 `review/calibration*.png` shows each natural line as `you` / `default` / `calibrated`; the calibrated
 row should be closer to `you`. A value that is clearly wrong can be overridden in `config.json` ->
 `"hand"`. `review/contact*.png` shows every variant, for browsing only.
@@ -156,11 +171,12 @@ airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.
    or undecided) are for you to judge.
 2. View the **spot crops** it lists (`hwcs/out/qa/spot*.png`, 4: places with problems first, then
    the riskiest places: squeezed formulas, matrices, cases, stand-in glyphs, deep nesting; then the
-   busiest formulas): misplaced sub/superscripts, unbalanced brackets, a glyph that reads wrong.
-   Compare with the original.
+   busiest formulas): misplaced sub/superscripts, unbalanced brackets, a glyph that reads wrong,
+   letters that jump up or down or change size within a word. Compare with the original.
 3. Fix, then render again:
    - a glyph that reads wrong: `libtool.py disable` (its id: `qa.py line --report
      hwcs/out/report.json "<words>"` or `qa.py math --library hwcs/lib "<latex>"`);
+   - a letter too high, low, big or small: `libtool.py adjust hwcs/lib <id> --up/--scale` (step 4);
    - wrong text: edit `content.md`; a display too wide: split it;
    - a habit that looks off on the sheet: override it in `config.json` -> `"hand"`.
 4. The user reads the final pages (they know the content best); fix what they report the same way.

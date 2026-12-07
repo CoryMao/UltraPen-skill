@@ -1418,6 +1418,9 @@ def calibrate(libdir, bands, source, harvest_glyphs=True, keep=False, dry=False,
         use_hand(P)
         a, r = harvest(libdir, bands, source)
         log(f'natural glyph variants added: {a} (rejected by the shape check: {r})')
+        if a:
+            import hwcs_align as AL
+            AL.normalize(libdir, log=log)
     log(f'wrote {os.path.join(libdir, "style.json")} - render_sheet.py applies it automatically')
     return P
 

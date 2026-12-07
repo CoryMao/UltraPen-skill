@@ -9,6 +9,12 @@
                                                     fine: they are not reported again
   libtool.py weight  LIB W ID [ID ...] [--math]     pick weight (0 = never; --math sets the math-mode weight)
   libtool.py outliers LIB                           variants whose size/position disagrees with their siblings
+  libtool.py align   LIB [--off]                    bring every variant's baseline and size in line with its kind
+                                                    (also done by the library check); writes LIB/review/align.png;
+                                                    --off puts back where the boxes had them
+  libtool.py adjust  LIB ID [ID ...] [--up U] [--scale F] [--reset]
+                                                    correct variants the alignment review shows off: up in
+                                                    x-heights (+ higher, - lower), scale a size factor; kept
   libtool.py add-synth LIB --chars "..." | --missing CHARS_FILE   synthetic brush fallback glyphs
   libtool.py add-font LIB FONT.ttf [--chars ...] [--variants 3]    import a handwriting font (e.g. Calligraphr)
   libtool.py merge   OUT LIB1 LIB2 ...              combine libraries
@@ -181,6 +187,10 @@ def main():
     p = sp.add_parser('weight'); p.add_argument('lib'); p.add_argument('w', type=float); p.add_argument('ids', nargs='+')
     p.add_argument('--math', action='store_true')
     p = sp.add_parser('outliers'); p.add_argument('lib')
+    p = sp.add_parser('align'); p.add_argument('lib'); p.add_argument('--off', action='store_true')
+    p = sp.add_parser('adjust'); p.add_argument('lib'); p.add_argument('ids', nargs='+')
+    p.add_argument('--up', type=float); p.add_argument('--scale', type=float)
+    p.add_argument('--reset', action='store_true', help='drop earlier manual corrections of these variants')
     p = sp.add_parser('add-synth'); p.add_argument('lib'); p.add_argument('--chars'); p.add_argument('--missing')
     p.add_argument('--variants', type=int, default=3)
     p = sp.add_parser('add-font'); p.add_argument('lib'); p.add_argument('font'); p.add_argument('--chars')
@@ -198,6 +208,19 @@ def main():
         _set(a, 'on', True, a.ids)
     elif a.cmd == 'ok':
         _set(a, 'ok', True, a.ids)
+    elif a.cmd == 'align':
+        import hwcs_align as AL
+        AL.normalize(a.lib, off=a.off, log=print)
+        if a.off:
+            print('alignment off: every variant is back where its box put it (manual corrections kept)')
+        os.makedirs(os.path.join(a.lib, 'review'), exist_ok=True)
+        print('view:', ', '.join(AL.align_sheet(a.lib, os.path.join(a.lib, 'review', 'align.png'))))
+    elif a.cmd == 'adjust':
+        import hwcs_align as AL
+        got = AL.adjust(a.lib, a.ids, up=a.up, scale=a.scale, reset=a.reset)
+        for gid, adj in zip(a.ids, got):
+            print(f'{gid}: {adj or "no manual correction"}')
+        print('view:', ', '.join(AL.align_sheet(a.lib, os.path.join(a.lib, 'review', 'align.png'))))
     elif a.cmd == 'weight':
         _set(a, 'mw' if a.math else 'w', a.w, a.ids)
     elif a.cmd == 'outliers':

@@ -325,7 +325,9 @@ def main():
         if touches and gid:
             touched[gid] = 'touches box edge'
     W.save()
-    idx = W.idx
+    import hwcs_align as AL
+    AL.normalize(a.library, log=print)            # before calibration: it measures natural lines against these
+    W.idx = idx = HL.load_index(a.library)
     have = {g['ch'] for g in idx['glyphs'] if g.get('on', True) and g['src'] != 'Y'}
     expected = {c['ch'] for L in layouts for p in L['pages'] for c in p.get('cells', [])}
     missing = sorted(expected - have)
