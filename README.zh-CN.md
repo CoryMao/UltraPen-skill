@@ -168,6 +168,14 @@ agent 会先问齐还缺的信息（纸张、文档、之前保存的 `*_library
 </details>
 
 <details>
+<summary><b>格子里的字母该写到哪条线？</b></summary>
+
+所有字都坐在实线上。小写字母（a、c、e、m、n、o 等）顶到虚线；大写字母、数字和往上伸的字母
+（b、d、f、h、k、l、t）写到上面那条点线附近；g、j、p、q、y 的尾巴写到实线下面，往下面那条点线伸。
+每页格子顶部都有一个小示例。这些线只是参考，UltraPen 会保留你自己的比例，照平时的写法写就好。
+</details>
+
+<details>
 <summary><b>我的笔迹会被上传吗？</b></summary>
 
 UltraPen 不会上传。脚本在你的 agent 所在的环境里运行，不向任何地方发送数据。用跑在你自己电脑上的 agent

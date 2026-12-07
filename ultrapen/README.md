@@ -48,10 +48,12 @@ python3 ultrapen/scripts/selftest.py        # prints PASS
 
 Then it sends you a handwriting template made for that sheet: boxes for each character it uses
 (frequent ones 3-4 times), and lines from your sheet to copy in your normal handwriting, which teach
-it your spacing, slant and math layout. The first time this is about 25 minutes of writing; with a
-saved library it asks only for what is new. Fill it on a tablet (export PDF/PNG) or on paper (scan
-or photograph it flat). If something is still missing afterwards, you get a one-page supplement
-template with just those characters.
+it your spacing, slant and math layout. In the boxes every character sits on the solid line: small
+letters reach the dashed line, capitals, digits and b d f h k l t reach about the top dotted line,
+and the tails of g j p q y go below the solid line (each box page shows a small example). The first
+time this is about 25 minutes of writing; with a saved library it asks only for what is new. Fill it
+on a tablet (export PDF/PNG) or on paper (scan or photograph it flat). If something is still missing
+afterwards, you get a one-page supplement template with just those characters.
 
 The agent runs the stages with one command each (`scripts/hwcs.py start / ingest / supplement /
 render`). It looks at one review image of your library and a few spot crops of each render; you
