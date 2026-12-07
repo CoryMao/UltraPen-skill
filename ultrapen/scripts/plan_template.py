@@ -132,7 +132,7 @@ def font_library(chars, font=None, size=120):
     tofu = draw('')                        # what the font draws for a character it does not have
     lib = E.Lib(None, auto_synth=True)
     for ch in dict.fromkeys(chars):
-        if ch.isspace():
+        if len(ch) != 1 or ch.isspace():          # (only single characters are glyphs)
             continue
         A = draw(ch)
         if A.max() < 0.3 or np.array_equal(A, tofu):
@@ -152,6 +152,8 @@ def inventory(blocks, cfg, geo):
     E.build_items([b for b in blocks if b[0] != 'fig'], geo.cols(1.2)[0] - 0.3, cfg['seed'])
     raw = Counter(E.WARN['missing'])
     unknown = {k: v for k, v in E.WARN['unknown_cmd'].items() if not k.startswith('[')}
+    for k in [k for k in raw if len(k) != 1]:      # not a character: report it, never ask for a box
+        unknown[k] = unknown.get(k, 0) + raw.pop(k)
     hd = cfg.get('header') or {}
     for ch in hd.get('text') or '':
         if not ch.isspace():

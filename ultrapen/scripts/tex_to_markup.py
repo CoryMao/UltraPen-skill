@@ -158,13 +158,35 @@ def collect_macros(s):
     return macros
 
 
+CONTROL_WORD_END = re.compile(r'(?<!\\)(?:\\\\)*\\[a-zA-Z]+$')
+
+
+def tex_join(left, right):
+    """left + right, with a space where a control word at the end of left would otherwise swallow the letters
+    at the start of right (TeX reads \\lvert#1 as two tokens: \\lvert + Ax, never \\lvertAx)"""
+    if right[:1].isalpha() and CONTROL_WORD_END.search(left):
+        return left + ' ' + right
+    return left + right
+
+
+def substitute(body, args):
+    """the macro body with #1..#9 replaced by the arguments"""
+    out = ''
+    for piece in re.split(r'(#\d)', body):
+        if re.fullmatch(r'#\d', piece):
+            k = int(piece[1]) - 1
+            piece = args[k] if 0 <= k < len(args) else ''
+        out = tex_join(out, piece)
+    return out
+
+
 def expand_macros(s, macros, rounds=8):
     if not macros:
         return s
     names = sorted(macros, key=len, reverse=True)
     pat = re.compile(r'\\(' + '|'.join(re.escape(n) for n in names) + r')(?![a-zA-Z])')
     for _ in range(rounds):
-        out = []
+        out = ''
         i = 0
         changed = False
         for m in pat.finditer(s):
@@ -181,15 +203,21 @@ def expand_macros(s, macros, rounds=8):
                 while len(args) < nargs:
                     a, j = read_arg(s, j)
                     args.append(a)
-            rep = body
-            for k, a in enumerate(args):
-                rep = rep.replace('#' + str(k + 1), a)
-            out.append(s[i:m.start()])
-            out.append(rep + (' ' if nargs == 0 and j < len(s) and s[j:j + 1].isalpha() else ''))
+            if nargs == 0:                   # TeX skips the spaces after a control word
+                while j < len(s) and s[j] in ' \t':
+                    j += 1
+                if j < len(s) and s[j] == '{' and s[j + 1:j + 2] == '}':
+                    j += 2                   # \\foo{} = \\foo
+            rep = substitute(body, args)
+            out = tex_join(tex_join(out, s[i:m.start()]), rep)
+            nxt = s[j:j + 1]
+            if nxt.isalpha() and CONTROL_WORD_END.search(rep):
+                out += ' '
+            elif nargs == 0 and nxt.isalpha() and j > m.end():
+                out += ' '                   # "\\foo bar": keep the word apart from the expansion
             i = j
             changed = True
-        out.append(s[i:])
-        s = ''.join(out)
+        s = tex_join(out, s[i:])
         if not changed:
             break
     return s
@@ -232,31 +260,156 @@ def strip_definitions(s):
 
 
 # --------------------------------------------------------------------------- colours & config hints
+def color_hex(model, spec):
+    """an xcolor model + spec -> '#RRGGBB' (None if not understood)"""
+    try:
+        if model == 'HTML':
+            return '#' + spec.strip().upper()
+        if model == 'RGB':
+            r, g, b = [int(float(v)) for v in spec.split(',')]
+            return f'#{r:02X}{g:02X}{b:02X}'
+        if model == 'rgb':
+            r, g, b = [float(v) for v in spec.split(',')]
+            return f'#{int(r * 255):02X}{int(g * 255):02X}{int(b * 255):02X}'
+        if model == 'gray':
+            v = int(float(spec) * 255)
+            return f'#{v:02X}{v:02X}{v:02X}'
+        if model == 'cmyk':
+            c, mm, y, k = [float(v) for v in spec.split(',')]
+            return '#%02X%02X%02X' % tuple(int(255 * (1 - x) * (1 - k)) for x in (c, mm, y))
+    except ValueError:
+        pass
+    return None
+
+
 def collect_colors(s):
     pal = {}
     for m in re.finditer(r'\\definecolor\{([^}]*)\}\{([^}]*)\}\{([^}]*)\}', s):
-        name, model, spec = m.group(1), m.group(2).strip(), m.group(3).strip()
-        try:
-            if model == 'HTML':
-                pal[name] = '#' + spec.upper()
-            elif model == 'RGB':
-                r, g, b = [int(float(v)) for v in spec.split(',')]
-                pal[name] = f'#{r:02X}{g:02X}{b:02X}'
-            elif model == 'rgb':
-                r, g, b = [float(v) for v in spec.split(',')]
-                pal[name] = f'#{int(r * 255):02X}{int(g * 255):02X}{int(b * 255):02X}'
-            elif model == 'gray':
-                v = int(float(spec) * 255)
-                pal[name] = f'#{v:02X}{v:02X}{v:02X}'
-            elif model == 'cmyk':
-                c, mm, y, k = [float(v) for v in spec.split(',')]
-                pal[name] = '#%02X%02X%02X' % tuple(int(255 * (1 - x) * (1 - k)) for x in (c, mm, y))
-        except ValueError:
-            pass
+        c = color_hex(m.group(2).strip(), m.group(3).strip())
+        if c:
+            pal[m.group(1)] = c
     for m in re.finditer(r'\\colorlet\{([^}]*)\}\{([^}!]*)', s):
         if m.group(2) in pal:
             pal[m.group(1)] = pal[m.group(2)]
     return pal
+
+
+UNIT_MM = {'mm': 1.0, 'cm': 10.0, 'in': 25.4, 'pt': 25.4 / 72.27, 'bp': 25.4 / 72, 'pc': 12 * 25.4 / 72.27,
+           'dd': 0.3759, 'cc': 4.5108}
+
+
+def dim_mm(t):
+    """'8mm', '0.5in', '.2pt' -> millimetres (None for anything else, e.g. '0.1\\textwidth')"""
+    m = re.fullmatch(r'\s*\{?\s*(-?(?:\d+\.?\d*|\.\d+))\s*(mm|cm|in|pt|bp|pc|dd|cc)\s*\}?\s*', t or '')
+    return float(m.group(1)) * UNIT_MM[m.group(2)] if m else None
+
+
+def keyvals(opts):
+    """'margin=8mm,includehead,hmargin={1cm,2cm}' -> {'margin': '8mm', 'includehead': '', 'hmargin': '1cm,2cm'}"""
+    out, parts, depth, last = {}, [], 0, 0
+    opts = opts or ''
+    for k, c in enumerate(opts):
+        depth += (c == '{') - (c == '}')
+        if c == ',' and depth == 0:
+            parts.append(opts[last:k])
+            last = k + 1
+    parts.append(opts[last:])
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        k, _, v = part.partition('=')
+        v = v.strip()
+        if v.startswith('{') and v.endswith('}'):
+            v = v[1:-1]
+        out[k.strip()] = v
+    return out
+
+
+def geometry_margins(src):
+    """margins_mm from \\usepackage[..]{geometry} / \\geometry{..} (only the sides it sets)"""
+    kv = {}
+    for m in re.finditer(r'\\usepackage\s*\[([^\]]*)\]\s*\{geometry\}', src):
+        kv.update(keyvals(m.group(1)))
+    for m in re.finditer(r'\\(?:geometry|newgeometry)\s*\{', src):
+        body, _ = read_group(src, m.end() - 1)
+        kv.update(keyvals(body))
+    sides = {}
+
+    def put(names, v):
+        mm = dim_mm(v)
+        if mm is not None:
+            for n in names:
+                sides[n] = round(mm, 1)
+    for key in ('margin', 'hmargin', 'vmargin', 'left', 'lmargin', 'inner', 'right', 'rmargin', 'outer', 'top',
+                'tmargin', 'bottom', 'bmargin'):
+        if key not in kv:
+            continue
+        v = kv[key]
+        if key == 'margin':
+            put(('left', 'right', 'top', 'bottom'), v)
+        elif key in ('hmargin', 'vmargin'):
+            a, _, b = v.partition(',')
+            names = ('left', 'right') if key == 'hmargin' else ('top', 'bottom')
+            put(names[:1], a)
+            put(names[1:], b or a)
+        else:
+            put(({'lmargin': 'left', 'inner': 'left', 'rmargin': 'right', 'outer': 'right', 'tmargin': 'top',
+                  'bmargin': 'bottom'}.get(key, key),), v)
+    return sides
+
+
+def length_setting(src, name):
+    """the value of \\setlength{\\NAME}{..} (last one wins), in mm"""
+    val = None
+    for m in re.finditer(r'\\setlength\s*\{?\s*\\' + name + r'\s*\}?\s*\{([^}]*)\}', src):
+        v = dim_mm(m.group(1))
+        if v is not None:
+            val = v
+    return val
+
+
+def header_hint(src):
+    """the page header of the original: fancyhdr text and \\thepage, \\pagestyle{empty}, or \\title"""
+    texts, numbers, fancy = [], False, False
+    for m in re.finditer(r'\\(fancyhead|fancyfoot|lhead|chead|rhead|lfoot|cfoot|rfoot)(?![a-zA-Z])', src):
+        fancy = True
+        _, j = read_opt(src, m.end())
+        arg, _ = read_arg(src, j)
+        if '\\thepage' in arg:
+            numbers = True
+            arg = arg.replace('\\thepage', ' ')
+        t = Converter().inline(arg)
+        t = re.sub(r'\[\[[^|\]]*\|', '', t).replace(']]', '').replace('**', '').replace('`', '')
+        t = ' '.join(t.split())
+        if t and t not in texts:
+            texts.append(t)
+    styles = re.findall(r'\\pagestyle\s*\{(\w+)\}', src)
+    style = styles[-1] if styles else None
+    if style == 'empty':
+        return {'text': '', 'page_numbers': False}
+    if fancy or style == 'fancy':
+        return {'text': '  '.join(texts), 'page_numbers': numbers}
+    m = re.search(r'\\title\{([^}]*)\}', src)
+    if m:
+        return {'text': re.sub(r'\\[a-zA-Z]+', '', m.group(1)).strip(), 'page_numbers': True}
+    return None
+
+
+def compiled_pdf(tex_path, src=None):
+    """the PDF made from this .tex, next to it: same name, or the only PDF in the folder that is not a figure"""
+    tex_path = os.path.abspath(tex_path)
+    d, stem = os.path.dirname(tex_path), os.path.splitext(os.path.basename(tex_path))[0]
+    same = os.path.join(d, stem + '.pdf')
+    if os.path.exists(same):
+        return same
+    if src is None:
+        src = open(tex_path, encoding='utf-8', errors='replace').read()
+    figs = {os.path.basename(m) for m in re.findall(r'\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}', src)}
+    figs |= {os.path.splitext(f)[0] for f in figs}
+    cand = [f for f in os.listdir(d) if f.lower().endswith('.pdf') and f not in figs
+            and os.path.splitext(f)[0] not in figs]
+    return os.path.join(d, cand[0]) if len(cand) == 1 else None
 
 
 def config_hints(pre, body, pal):
@@ -270,6 +423,15 @@ def config_hints(pre, body, pal):
     m = re.search(r'\\begin\{multicols\*?\}\{(\d+)\}', body)
     if m:
         cfg['columns'] = int(m.group(1))
+    margins = geometry_margins(pre)
+    if margins:
+        cfg['margins_mm'] = margins
+    gut = length_setting(allsrc, 'columnsep')
+    if gut is not None:
+        cfg['gutter_mm'] = round(gut, 1)
+    rule = length_setting(allsrc, 'columnseprule')
+    if rule is not None:
+        cfg['column_rules'] = rule > 0
     colors = {}
     for lvl, key in (('section', 'section'), ('subsection', 'subsection')):
         m = re.search(r'\\titleformat\{\\' + lvl + r'\}.*?\\color\{([^}]*)\}', allsrc, re.S) or \
@@ -281,9 +443,9 @@ def config_hints(pre, body, pal):
         cfg['colors'] = colors
     if pal:
         cfg['palette'] = pal
-    m = re.search(r'\\title\{([^}]*)\}', allsrc)
-    if m:
-        cfg['header'] = {'text': re.sub(r'\\[a-zA-Z]+', '', m.group(1)).strip(), 'page_numbers': True}
+    hd = header_hint(pre + body[:2000])
+    if hd is not None:
+        cfg['header'] = hd
     return cfg
 
 
@@ -294,10 +456,28 @@ TEXT_DROP0 = {'noindent', 'centering', 'raggedright', 'raggedleft', 'small', 'fo
               'clearpage', 'newpage', 'pagebreak', 'maketitle', 'tableofcontents', 'protect', 'relax',
               'hline', 'toprule', 'midrule', 'bottomrule', 'linewidth', 'columnwidth', 'textwidth', 'par',
               'selectfont', 'nopagebreak', 'allowbreak', 'centerline', 'leavevmode', 'indent', 'strut', 'quad',
-              'qquad', 'mdseries', 'bfseries_', 'onecolumn', 'twocolumn'}
-TEXT_DROP1 = {'vspace', 'hspace', 'label', 'cite', 'setcounter', 'addtolength', 'fontsize', 'linespread',
+              'qquad', 'mdseries', 'bfseries_', 'onecolumn', 'twocolumn', 'nobreak', 'goodbreak', 'filbreak',
+              'hrule', 'hrulefill', 'dotfill', 'raggedcolumns', 'flushbottom', 'raggedbottom', 'normalcolor',
+              'it', 'rm', 'sf', 'tt', 'sl', 'em', 'sc', 'slshape', 'scshape', 'unskip', 'ignorespaces', 'null',
+              'hfil', 'vfil', 'hss', 'sloppy', 'fussy', 'frenchspacing', 'nonfrenchspacing'}
+# length registers: a number written in front of one ("6\baselineskip") goes with it
+LENGTHS = {'baselineskip', 'linewidth', 'columnwidth', 'textwidth', 'textheight', 'parskip', 'parindent', 'hsize',
+           'vsize', 'columnsep', 'paperwidth', 'paperheight', 'fill', 'stretch', 'normalbaselineskip', 'tabcolsep',
+           'arraystretch', 'itemsep', 'topsep', 'leftmargin', 'labelsep', 'unitlength', 'jot'}
+TEXT_DROP1 = {'vspace', 'hspace', 'label', 'cite', 'setcounter', 'addtolength', 'linespread',
               'pagenumbering', 'enlargethispage', 'phantom', 'vphantom', 'hphantom', 'rule', 'cline', 'cmidrule',
-              'addvspace', 'thispagestyle', 'pagestyle', 'columnseprule', 'setstretch'}
+              'addvspace', 'thispagestyle', 'pagestyle', 'columnseprule', 'setstretch', 'needspace', 'Needspace',
+              'stepcounter', 'refstepcounter', 'fancyhf', 'fancyhead', 'fancyfoot',
+              'lhead', 'chead', 'rhead', 'lfoot', 'cfoot', 'rfoot', 'setlist', 'titlespacing'}
+TEXT_DROP2 = {'fontsize', 'addtocounter'}          # two arguments, e.g. \fontsize{8}{9.1}
+# a {group} that starts with these declarations: bold, size and colour make a heading (when the group is a
+# paragraph of its own) or inline bold/colour; the others only change things the markup does not have
+DECL_SIZE = {'large': 1, 'Large': 2, 'LARGE': 3, 'huge': 4, 'Huge': 4}
+DECL_SKIP = {'raggedright', 'raggedleft', 'centering', 'noindent', 'small', 'normalsize', 'footnotesize',
+             'scriptsize', 'itshape', 'upshape', 'sffamily', 'rmfamily', 'ttfamily', 'normalfont', 'mdseries',
+             'it', 'rm', 'sf', 'sl', 'em', 'sc', 'scshape', 'slshape', 'selectfont', 'leavevmode', 'strut',
+             'nobreak', 'normalcolor', 'boldmath'}
+DIMEN = r'\s*-?(?:\d+\.?\d*|\.\d+)\s*(?:pt|bp|mm|cm|in|em|ex|pc|sp|dd|mu|\\[a-zA-Z]+)'
 TEXT_PASS1 = {'textit', 'emph', 'textsl', 'underline', 'textsc', 'textup', 'textrm', 'textsf', 'mbox', 'text',
               'textnormal', 'uline', 'hbox', 'fbox', 'framebox', 'makebox', 'centerline', 'textmd', 'ensuremath_'}
 SYMBOL_TEXT = {'&': '&', '%': '%', '#': '#', '_': '_', '{': '{', '}': '}', ' ': ' ', ',': ' ', ';': ' ', ':': ' ',
@@ -312,6 +492,40 @@ DISPLAY_ENVS = {'equation', 'equation*', 'align', 'align*', 'gather', 'gather*',
 LIST_ENVS = {'itemize': '*', 'enumerate': '1', 'description': 'd', 'compactitem': '*', 'compactenum': '1',
              'tightitemize': '*', 'tightlist': '*', 'inparaenum': '1'}
 VERB_ENVS = {'verbatim', 'lstlisting', 'minted', 'Verbatim', 'alltt'}
+
+
+def color_arg(s, j):
+    """\\color[model]{spec} or \\color{name} at s[j:] -> (colour name or #hex, index after it)"""
+    model, j = read_opt(s, j)
+    spec, j = read_arg(s, j)
+    spec = spec.strip()
+    if model:
+        hexc = color_hex(model.strip(), spec)
+        if hexc:
+            return hexc, j
+    return spec, j
+
+
+def group_style(body):
+    """leading declarations of a {group} -> (bold, colour, size level, the rest of the group)"""
+    bold, color, size, i = False, None, 0, 0
+    while True:
+        m = re.match(r'\s*\\([a-zA-Z]+)\*?', body[i:])
+        if not m:
+            break
+        name, j = m.group(1), i + m.end()
+        if name in ('bfseries', 'bf'):
+            bold = True
+        elif name == 'color':
+            color, j = color_arg(body, j)
+        elif name in DECL_SIZE:
+            size = max(size, DECL_SIZE[name])
+        elif name in DECL_SKIP:
+            pass
+        else:
+            break
+        i = j
+    return bold, color, size, body[i:]
 
 
 def split_top(s, sep):
@@ -343,21 +557,47 @@ def split_top(s, sep):
     return parts
 
 
+OLD_FONTS = {'rm': 'mathrm', 'bf': 'mathbf', 'it': 'mathit', 'cal': 'mathcal', 'sf': 'mathsf', 'tt': 'mathtt'}
+
+
 def clean_math(m):
     m = re.sub(r'\\(label|tag)\{[^}]*\}', '', m)
     m = re.sub(r'\\(nonumber|notag|displaystyle|textstyle)\b', '', m)
+    m = old_font_switches(m)
     return ' '.join(m.split())
 
 
-def display_lines(m):
+def old_font_switches(m):
+    """plain TeX font switches at the start of a group: {\\rm world} -> {\\mathrm{world}}"""
+    pat = re.compile(r'\{\s*\\(rm|bf|it|cal|sf|tt)(?![a-zA-Z])\s*')
+    out, i = '', 0
+    while True:
+        g = pat.search(m, i)
+        if not g:
+            return out + m[i:]
+        inner, j = read_group(m, g.start())
+        inner = inner[g.end() - g.start() - 1:]
+        out += m[i:g.start()] + '{\\' + OLD_FONTS[g.group(1)] + '{' + old_font_switches(inner) + '}}'
+        i = j
+
+
+# environments whose rows are aligned: a row with nothing left of its first & continues the row above
+ALIGN_ENVS = ('align', 'flalign', 'alignat', 'eqnarray', 'split', 'aligned', 'alignedat')
+
+
+def display_lines(m, env=None):
+    """-> [(continuation?, latex)] for the rows of a display"""
     rows = [r for r in split_top(m, '\\\\')]
     out = []
+    kind = (env or '').rstrip('*')
     for r in rows:
         r = re.sub(r'^\s*\[[^\]]*\]', '', r)          # \\[2pt]
         cells = split_top(r, '&')
         line = clean_math(' '.join(cells))
         if line:
-            out.append(line)
+            cont = bool(out) and ((kind in ALIGN_ENVS and len(cells) > 1 and not clean_math(cells[0]))
+                                  or kind == 'multline')
+            out.append((cont, line))
     return out
 
 
@@ -369,6 +609,7 @@ class Converter:
         self.figdir_out = figdir_out
         self.srcdir = srcdir
         self.figures = []
+        self.head_colors = {}                # heading level -> [colour of each heading]
 
     def flush(self, hard=False):
         t = ' '.join(self.para.split())
@@ -392,6 +633,34 @@ class Converter:
         sub.flush()
         return ' '.join(x for x in sub.lines if x)
 
+    def heading(self, lvl, title, color=None):
+        self.flush()
+        self.head_colors.setdefault(lvl, []).append(color)
+        self.block({0: '== ', 1: '-- ', 2: '** '}[lvl] + title.replace('**', '').strip())
+
+    def styled_group(self, body, inline):
+        """{\\bfseries\\color{c} ...}: True if handled here (a heading, or bold/coloured text)"""
+        bold, color, size, rest = group_style(body)
+        if not (bold or color or size):
+            return False
+        par_end = re.search(r'(\\par\b|\\\\)\s*$', rest)
+        if par_end and not inline and not self.para.strip() and (bold or size):
+            title = self.inline(rest[:par_end.start()])
+            if title.strip():
+                self.heading(0 if size else 1 if color else 2, title, color)
+                return True
+        t = self.inline(rest)
+        if not t.strip():
+            return True
+        if bold:
+            t = '**' + t.replace('**', '') + '**'
+        if color:
+            t = f'[[{color}|{t}]]'
+        self.para += t
+        if par_end and not inline:
+            self.gap()
+        return True
+
     def figure(self, opts, path):
         frac = 0.8
         if opts:
@@ -405,6 +674,7 @@ class Converter:
         name = path.strip()
         cand = [name] + [name + e for e in ('.png', '.jpg', '.jpeg', '.pdf', '.eps')]
         found = next((c for c in cand if os.path.exists(os.path.join(self.srcdir, c))), None)
+        pdf_dpi = None
         if found and found.lower().endswith(('.pdf', '.eps')) and self.figdir_out:
             try:
                 import pymupdf as fitz
@@ -414,6 +684,7 @@ class Converter:
                 os.makedirs(self.figdir_out, exist_ok=True)
                 pix.save(os.path.join(self.figdir_out, png))
                 found = png
+                pdf_dpi = 300
             except Exception as e:
                 warn(f'could not render figure {found}: {e}')
         elif found and self.figdir_out:
@@ -423,11 +694,52 @@ class Converter:
             if os.path.abspath(dst) != os.path.abspath(os.path.join(self.srcdir, found)):
                 shutil.copy(os.path.join(self.srcdir, found), dst)
             found = os.path.basename(found)
+        crop = ''
+        if found and opts and re.search(r'\b(trim|viewport)\s*=', opts):
+            crop = self.trim_to_crop(opts, os.path.join(self.figdir_out or self.srcdir, found), pdf_dpi)
         if not found:
             warn(f'figure not found: {name} (put it in the figures folder)')
             found = os.path.basename(name) + ('' if os.path.splitext(name)[1] else '.png')
         self.figures.append(found)
-        self.block(f'[fig {found} {frac:g}]')
+        self.block(f'[fig {found} {frac:g}{crop}]')
+
+    @staticmethod
+    def trim_to_crop(opts, img_path, pdf_dpi=None):
+        """\\includegraphics[trim=l b r t,clip] or [viewport=llx lly urx ury] -> ' crop=x0,y0,x1,y1' in pixels
+        (TeX measures the picture in bp: its own dpi, else 72 dpi; a PDF figure was rendered at pdf_dpi)"""
+        try:
+            from PIL import Image
+            with Image.open(img_path) as im:
+                W, H = im.size
+                dpi = pdf_dpi or (im.info.get('dpi') or (72, 72))
+        except Exception as e:
+            warn(f'trim/viewport of {os.path.basename(img_path)} not converted ({e}): add crop= by hand')
+            return ''
+        dpi = dpi if isinstance(dpi, (tuple, list)) else (dpi, dpi)
+        kx, ky = [(float(v) if v and float(v) > 1 else 72.0) / 72.0 for v in dpi[:2]]
+
+        def bp(t):
+            mm = dim_mm(t) if re.search(r'[a-z]', t) else (float(t) * 25.4 / 72 if re.fullmatch(r'-?[\d.]+', t) else None)
+            return None if mm is None else mm * 72 / 25.4
+        m = re.search(r'\b(trim|viewport)\s*=\s*\{?\s*([^,}]+)', opts)
+        vals = [bp(v) for v in m.group(2).split()]
+        if len(vals) != 4 or any(v is None for v in vals):
+            warn(f'trim/viewport "{m.group(2).strip()}" of {os.path.basename(img_path)} not understood: add crop= by hand')
+            return ''
+        if m.group(1) == 'trim':
+            l, b, r, t = vals
+            box = (l * kx, t * ky, W - r * kx, H - b * ky)
+            if not re.search(r'\bclip\b', opts):
+                warn(f'{os.path.basename(img_path)}: trim without clip converted to a crop - check the figure')
+        else:
+            llx, lly, urx, ury = vals
+            box = (llx * kx, H - ury * ky, urx * kx, H - lly * ky)
+        x0, y0, x1, y1 = (int(round(v)) for v in box)
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+        if x1 - x0 < 4 or y1 - y0 < 4:
+            warn(f'trim/viewport of {os.path.basename(img_path)} leaves nothing: add crop= by hand')
+            return ''
+        return f' crop={x0},{y0},{x1},{y1}'
 
     def run(self, s, inline=False, list_kind=None):
         i = 0
@@ -469,13 +781,7 @@ class Converter:
             if c in '{}':
                 if c == '{':
                     body, j = read_group(s, i)
-                    m = re.match(r'\s*\\(color)\{([^}]*)\}', body)
-                    mb = re.match(r'\s*\\(bfseries|bf)\b', body)
-                    if m:
-                        self.para += f'[[{m.group(2)}|' + self.inline(body[m.end():]) + ']]'
-                    elif mb:
-                        self.para += '**' + self.inline(body[mb.end():]) + '**'
-                    else:
+                    if not self.styled_group(body, inline):
                         self.run(body, inline=inline)
                     i = j
                     continue
@@ -582,7 +888,11 @@ class Converter:
                 continue
             if name in ('texttt', 'path', 'url'):
                 body, j = read_arg(s, j)
-                self.para += '`' + body.replace('\\_', '_').replace('\\', '') + '`'
+                code = re.sub(r'\\-|\{\}', '', body).replace('\\_', '_').replace('\\', '')
+                if self.para.endswith('`') and self.para.count('`') % 2 == 0:
+                    self.para = self.para[:-1] + code + '`'      # \\texttt{a}\\allowbreak\\texttt{b}: one span
+                else:
+                    self.para += '`' + code + '`'
                 i = j
                 continue
             if name == 'verb':
@@ -606,6 +916,7 @@ class Converter:
                 i = j
                 continue
             if name == 'color':
+                _, j = read_opt(s, j)
                 _, j = read_arg(s, j)
                 warn('\\color outside a {group} ignored')
                 i = j
@@ -637,11 +948,23 @@ class Converter:
                 self.para += self.inline(body)
                 i = j
                 continue
-            if name in TEXT_DROP1:
+            if name in TEXT_DROP1 or name in TEXT_DROP2:
                 _, j = read_opt(s, j)
-                _, j = read_arg(s, j)
+                for _ in range(2 if name in TEXT_DROP2 else 1):
+                    _, j = read_arg(s, j)
                 if name == 'vspace' and not inline:
                     self.gap()
+                i = j
+                continue
+            if name in ('vskip', 'hskip', 'kern', 'mkern', 'vglue', 'hglue', 'penalty', 'hangindent'):
+                mm = re.match(r'\s*=?\s*-?(?:\d+\.?\d*|\.\d+)\s*(?:[a-z]{2}|\\[a-zA-Z]+)?'
+                              r'(?:\s*plus' + DIMEN + r')?(?:\s*minus' + DIMEN + r')?', s[j:])
+                i = j + (mm.end() if mm else 0)
+                if name == 'vskip' and not inline:
+                    self.gap()
+                continue
+            if name in LENGTHS:
+                self.para = re.sub(r'-?(?:\d+\.?\d*|\.\d+)\s*$', '', self.para)   # "6\\baselineskip"
                 i = j
                 continue
             if name in TEXT_DROP0:
@@ -669,20 +992,20 @@ class Converter:
         if not inline:
             self.flush()
 
-    def display(self, m, inline):
+    def display(self, m, inline, env=None):
         if inline:
             self.para += '$' + clean_math(m) + '$'
             return
         self.flush()
-        for ln in display_lines(m):
-            self.lines.append('$$ ' + ln)
+        for cont, ln in display_lines(m, env):
+            self.lines.append(('$$> ' if cont else '$$ ') + ln)
 
     def env(self, env, body, inline):
         if env in DISPLAY_ENVS:
             if env.startswith('alignat'):
                 _, k = read_arg(body, 0)
                 body = body[k:]
-            self.display(body, inline)
+            self.display(body, inline, env)
         elif env in LIST_ENVS:
             self.flush()
             body2 = re.sub(r'^\s*\[[^\]]*\]', '', body)      # enumitem options
@@ -758,11 +1081,29 @@ def convert(path, figdir_out=None):
     body = expand_macros(body, macros)
     conv = Converter(figdir_out, srcdir)
     conv.run(body)
+    # headings made by the sheet's own macros ({\\large\\bfseries\\color{blue} ..}): their colours
+    for lvl, key in ((0, 'section'), (1, 'subsection'), (2, 'bhead')):
+        cs = [c for c in conv.head_colors.get(lvl, []) if c]
+        if cs and key not in cfg.get('colors', {}):
+            c = max(set(cs), key=cs.count)
+            c = pal.get(c, c)
+            if c.startswith('#'):
+                cfg.setdefault('colors', {})[key] = c
+    pdf = compiled_pdf(path, src)
+    if pdf:
+        try:
+            import pymupdf as fitz
+            cfg['pages'] = len(fitz.open(pdf))
+        except Exception:
+            pass
     out = []
     for ln in conv.lines:
         if ln == '' and (not out or out[-1] == ''):
             continue
         out.append(ln)
+    for ln in out:                       # leftovers of commands that took a number (\\needspace{6\\baselineskip})
+        if re.fullmatch(r'[-+]?\d*\.?\d+\s*(\\\\)?', ln.strip()):
+            warn(f'paragraph that is only a number: "{ln.strip()}" (left over from a dropped command?)')
     return '\n'.join(out).strip() + '\n', cfg, conv.figures
 
 

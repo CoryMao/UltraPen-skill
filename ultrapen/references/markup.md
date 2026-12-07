@@ -14,7 +14,7 @@ One block per line. Consecutive plain lines join into one paragraph (like Markdo
 | `$$ latex` | display formula, centred |
 | `$$> latex` | continuation line of the display above, right-aligned (use after a long first line) |
 | `$$< latex` | display line, left-aligned |
-| `[fig name.png 0.7]` | figure at 70% of the column width; options `trim=0` (keep margins), `crop=x0,y0,x1,y1` (pixels) |
+| `[fig name.png 0.7]` | figure at 70% of the column width; options `trim=0` (keep margins), `crop=x0,y0,x1,y1` (pixels; `tex_to_markup.py` turns `\includegraphics[trim=..,clip]` and `viewport=` into it) |
 | `[colbreak]` | start a new column |
 | `[space 0.8]` | vertical space (in x-heights) |
 | `%% ...` | comment (ignored) |
@@ -31,13 +31,13 @@ it (`"bold": "highlight"`, colour `colors.highlight`): fake-bold handwriting loo
 ### Math (LaTeX subset, rendered in the user's handwriting)
 
 Supported:
-- **Scripts and primes:** `^ _ '`
+- **Scripts and primes:** `^ _ '`; a superscript that is one mark (`^*`, `^\prime`, `^\dagger`, `^\circ`) sits at the top-right corner of its base at a size of its own
 - **Structures:** `\frac \dfrac \tfrac \binom \sqrt[n]{}`
 - **Accents:** `\hat \bar \overline \tilde \vec \dot \ddot \underline`
 - **Delimiters:** `\left..\right` (any delimiter, incl. `.` `\|` `\{` `\langle`), `\big \Big \bigg \Bigg` (`l`/`r`/`m` variants), `\middle`
 - **Big operators:** `\sum \prod \int \bigcup \bigcap`, with limits in displays
 - **Operator names:** `\max \min \argmax \argmin \lim \sup \inf \log \exp \Pr \sin`… and `\operatorname{}` / `\operatorname*{}`
-- **Text and fonts:** `\text \mathrm \mathbf \boldsymbol \mathbb{R}` (→ ℝ) `\mathcal`
+- **Text and fonts:** `\text \mathrm \mathbf \boldsymbol \mathbb{R}` (→ ℝ) `\mathcal`, and the plain TeX switches `{\rm ..} {\bf ..} {\it ..} {\cal ..}`
 - **Colour:** `\textcolor{c}{..}` and `\color{c}`
 - **Environments:** `cases`, `pmatrix bmatrix vmatrix matrix array`, `aligned gathered split`
 - **Stacking:** `\overset \underset \stackrel \substack`
@@ -64,6 +64,7 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
   "margins_mm": {"left": 6, "right": 6, "top": 5, "bottom": 5},
   "gutter_mm": 5,
   "header": {"text": "Math & Stats Cheat Sheet", "page_numbers": true, "size": 1.3, "number_size": 1.2},
+                                 // no header at all (and no room kept for it): {"text": "", "page_numbers": false}
   "column_rules": true,          // thin hand-drawn lines between columns
   "fill_max": 0.93,              // the last column may be at most this full
   "xh_range_mm": [0.6, 3.0],     // handwriting x-height search range
@@ -81,6 +82,10 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
   "hand": {}                     // override single handwriting habits (below), e.g. {"word_space": 0.9}
 }
 ```
+
+**No header:** `"header": {"text": "", "page_numbers": false}` draws no header line and keeps no room for it,
+so the columns start at the top margin. With either a text or page numbers the header takes its line.
+`tex_to_markup.py` sets it from `fancyhdr` (`\fancyhead`, `\thepage`) or `\pagestyle{empty}`.
 
 ### Handwriting habits (`LIB/style.json`, `"hand"`)
 
@@ -100,7 +105,7 @@ x-heights unless noted:
 | `letter_gap_lo`, `letter_gap_hi`, `word_gap_lo`, `word_gap_hi` | 0 | the writer's range of ink gaps between letters / words, around the median gap; gaps outside it are pulled in (0 = not measured: ±2 standard deviations of the engine's own gaps) |
 | `math_play` | 0.05 | relative noise on every use of a math layout value (raises, drops, script sizes, fraction gaps, operator spacing), so a formula never repeats exactly; 0 = off |
 | `script_scale`, `sub_factor`, `script_digit` | 0.74, 1.0, 0.84 | script size; subscripts relative to superscripts; digits in scripts |
-| `sup_min`, `sup_max`, `sub_drop`, `sub_drop_op` | 0.62, 1.0, 0.38, 0.55 | superscript raise (min / cap for short bases); subscript drop |
+| `sup_min`, `sup_max`, `sub_drop`, `sub_drop_op` | 0.62, 1.0, 0.38, 0.55 | superscript raise (min / cap for short bases); subscript drop. The measured raise usually rests on a few exponents of digits, so calibration keeps n/(n+4) of it and at most ±0.3 (`style.json` evidence `sup_raise`: `measured` / `applied`); `*`, `′`, `†` as superscripts do not use it |
 | `rel_space`, `bin_space` | 0.42, 0.32 | space around `= ≤ →` … / around `+ − ×` … |
 | `paren_min`, `paren_drop` | 1.9, 0.38 | minimum `( )` height and how far it reaches below the baseline |
 | `bracket_min`, `bracket_drop` | 0, 0.38 | same for `[ ]` (0 = natural glyph height) |

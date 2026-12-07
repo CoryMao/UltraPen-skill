@@ -67,14 +67,21 @@ photos of notes, the generic template), are in [references/by-hand.md](reference
 ## 2. Sheet -> markup - `start`
 
 `start` converts the sheet into `hwcs/content.md` and `hwcs/config.json`, sets the paper, and
-compares the text with the original (`hwcs/text_diff.txt`). Before the template:
+compares the text with the original (`hwcs/text_diff.txt`). From a `.tex` the comparison uses the PDF
+compiled from it when it lies next to it (same name, or the only PDF in the folder that is not a figure);
+it also sets `pages` to that PDF's page count. Without the PDF the `.tex` is only compared with itself:
+then `text_diff.txt` lists just the leftovers (a paragraph that is only a number, a LaTeX command in plain
+text), so ask for the compiled PDF if the user has it. Before the template:
 
 - Fix anything the converter lists under "CHECK these".
 - From a PDF: re-type in LaTeX the formulas of every paragraph marked `%% CHECK-MATH` (page images in
   `hwcs/pages/`), delete the markers, then `$H plan`. Fractions, sums and scripts never survive PDF
   text extraction.
-- Explain (math words, hyphenation, moved headings) or fix every difference in `text_diff.txt`.
-- Check `config.json` against the original: orientation, pages, columns, header, colours. Markup and
+- Explain (math words, hyphenation, moved headings) or fix every difference and every `suspect` line in
+  `text_diff.txt`.
+- Check `config.json` against the original: orientation, pages, columns, margins, gutter, header,
+  colours (the converter reads them from `geometry`, `\columnsep`, `fancyhdr` and the sheet's own heading
+  macros, e.g. `{\large\bfseries\color{blue}#1\par}` -> `==`). Markup and
   config syntax: [references/markup.md](references/markup.md). Keep each display formula on one line
   that fits the column; split long ones with `$$>` continuation lines.
 
@@ -115,7 +122,8 @@ Send `hwcs/template/template.pdf` with the page count, the writing time and thes
 `ingest` cuts the glyphs from the filled pages (any order or rotation, every template of this work
 folder), measures the habits from the sentence and formula pages (prints default -> theirs, and adds
 natural variants, source `N`), then runs the library check and the coverage check. Into a saved
-library the glyphs are added and the habits refined.
+library the glyphs are added and the habits refined. Running `ingest` again on pages it has read before
+replaces their glyphs (disable/ok choices kept) instead of adding every glyph a second time.
 
 **Review: one image**, `hwcs/lib/review/check.png`. The library check lists only the variants that
 may read as **another character**, are **unlike their other copies**, sit at an **odd height**,
@@ -123,6 +131,11 @@ carry a **stray mark** or **touch the box edge**. Each row shows the variant (or
 copies (black) and the character it looks like (blue). Decide every row:
 - wrong, cut or ugly: `python3 "$SKILL/scripts/libtool.py" disable hwcs/lib <id> ...`
 - fine (another way of writing it): `libtool.py ok hwcs/lib <id> ...` - not shown again.
+
+**Easily confused pairs**, `hwcs/lib/review/confusable.png`: one row per pair the library has (x/π,
+n/u, v/r, a/α, t/+ ...), every variant of both side by side. The check above cannot see these (an `x`
+with a flat top reads as `π` in "max"); look along each row and disable a variant that reads as the
+other character.
 
 **Alignment: one more image**, `hwcs/lib/review/align*.png`. Writers rarely keep every box on the
 guide lines: capitals on one page twice as tall as on another, a `p` lifted so its tail ends on the

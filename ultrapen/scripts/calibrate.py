@@ -926,6 +926,26 @@ def updates(P, T, M, ev):
     return Q
 
 
+SUP_K, SUP_CAP = 4, 0.3
+
+
+def damp_sup_raise(P0, P, ev, k=SUP_K, cap=SUP_CAP):
+    """The superscript raise rests on a handful of exponents - on a cheat sheet mostly digits after digits
+    (12^2, 2^{30}), which many people write high - and the engine raises every superscript by it, also the
+    ones on short letters.  Keep n/(n+k) of the measured change, at most `cap` x-heights either way."""
+    e = ev.get('sup_raise')
+    if not e:
+        return P
+    n = e.get('glyphs', 0)
+    for key in ('sup_min', 'sup_max', 'supsub_up'):
+        d = P[key] - P0[key]
+        d2 = max(-cap, min(cap, d * n / (n + k)))
+        P[key] = float(min(max(P0[key] + d2, E.HAND_RANGE[key][0]), E.HAND_RANGE[key][1]))
+        if key == 'sup_min':
+            e['measured'], e['applied'] = round(d, 3), round(d2, 3)
+    return P
+
+
 # style.json evidence key -> the parameters it sets (for merging an earlier calibration with a new one)
 EV_PARAMS = {'width_scale': ['width_scale'], 'word_space': ['word_space'], 'letter_space': ['letter_space'],
              'slant': ['slant'], 'word_dy': ['word_dy'], 'word_size': ['word_size'], 'jit_y': ['jit_y'],
@@ -1375,6 +1395,7 @@ def calibrate(libdir, bands, source, harvest_glyphs=True, keep=False, dry=False,
                 log(f"   {m['name']}: " + (f"{m['matched']} glyphs matched, {len(m['obs'])} measurements"
                                          if m['ok'] else f"skipped ({m.get('why')})"))
         P = updates(P, T, M, ev)
+    P = damp_sup_raise(P0, P, ev)
     if old.get('evidence'):
         P, ev = merge_habits(P0, old['evidence'], P, ev)
     T, M = measure(bands, P)

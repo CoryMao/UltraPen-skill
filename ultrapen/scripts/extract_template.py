@@ -223,6 +223,9 @@ def main():
     ap.add_argument('--layout', action='append', default=None,
                     help='layout JSON of the filled template (repeatable); default: the built-in template')
     ap.add_argument('--fresh', action='store_true', help='start a new library instead of appending')
+    ap.add_argument('--add-again', action='store_true',
+                    help='a page this library has read before adds its glyphs as extra variants (default: they '
+                         'replace that page\'s earlier glyphs, keeping disable/ok choices)')
     ap.add_argument('--name', default=None)
     ap.add_argument('--debug', default=None, help='write rectified pages here')
     ap.add_argument('--no-calibrate', action='store_true', help='ignore the natural-writing pages')
@@ -313,6 +316,8 @@ def main():
                 shutil.rmtree(pth)
             elif os.path.exists(pth):
                 os.remove(pth)
+    earlier = {} if (a.fresh or a.add_again) else drop_pages_read_before(
+        W, {(L.get('template_id', 'template'), page_no) for L, page_no, *_ in found}, a.library)
     touched = {}
     for L, page_no, cell, A, base, touches in found:
         ch = cell['ch']
@@ -320,8 +325,13 @@ def main():
         bottom = ys.max() + 1
         if ch in CS.SNAP_BASELINE and abs(bottom - base) < 0.35 * ppu:
             base = float(bottom)
-        gid = W.add(ch, A, base, ppu, 'T', note=f"{L.get('template_id', 'template')} p{page_no} "
-                                                 f"r{cell['row'] + 1} c{cell['col'] + 1}")
+        note = f"{L.get('template_id', 'template')} p{page_no} r{cell['row'] + 1} c{cell['col'] + 1}"
+        old = earlier.pop(note, None)
+        gid = W.add(ch, A, base, ppu, 'T', note=note, on=old.get('on', True) if old else True)
+        if gid and old:                          # the same box read again: the user's choices for it stay
+            for k in ('ok', 'w', 'mw'):
+                if k in old:
+                    W.idx['glyphs'][-1][k] = old[k]
         if touches and gid:
             touched[gid] = 'touches box edge'
     W.save()
@@ -349,6 +359,28 @@ def main():
     library_check(a.library)
 
 
+def drop_pages_read_before(W, pages, libdir):
+    """template pages this library has glyphs from already (an ingest run again on the same scan): take
+    those glyphs out, so the page is not in the library twice.  -> {note: old entry} (its choices are kept)"""
+    prefixes = tuple(f'{tid} p{pn} ' for tid, pn in pages)
+    old, keep = {}, []
+    for g in W.idx['glyphs']:
+        if g['src'] == 'T' and g.get('note', '').startswith(prefixes):
+            old[g['note']] = g
+            try:
+                os.remove(os.path.join(libdir, g['file']))
+            except OSError:
+                pass
+        else:
+            keep.append(g)
+    if old:
+        W.idx['glyphs'] = keep
+        again = sorted({int(n.split(' p')[1].split()[0]) for n in old})
+        print(f'template page(s) {", ".join(map(str, again))} read before: their {len(old)} earlier glyphs are '
+              f'replaced (disable/ok choices kept; --add-again adds them as extra variants instead)')
+    return old
+
+
 def library_check(lib):
     """qa.py glyphs, after the natural-writing glyphs are in: the one review image of the library"""
     HL.report_check(lib)
@@ -363,6 +395,14 @@ def run_calibration(a, natural):
         bands += K.page_bands(canon, page, name)
     src = '+'.join(sorted({name for _, _, name in natural}))
     keep = os.path.exists(os.path.join(a.library, 'style.json')) and not a.reset_habits
+    if keep:
+        try:
+            prev = json.load(open(os.path.join(a.library, 'style.json'), encoding='utf-8')).get('source')
+        except (ValueError, OSError):
+            prev = None
+        if prev == src:                           # the same pages read again: measure afresh, not twice
+            keep = False
+            print('the natural-writing pages were read before: their habits are measured again from scratch')
     if keep:
         print('refining the existing habits (LIB/style.json); habits these lines do not show keep their values')
     K.calibrate(a.library, bands, src, harvest_glyphs=not a.no_harvest, keep=keep)
