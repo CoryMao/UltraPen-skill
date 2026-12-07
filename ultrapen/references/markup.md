@@ -114,6 +114,10 @@ Readability: the default fit aims for maximum size. An x-height below about 1.0 
 - **ppu** — pixels per x-height.
 - **w** — pick weight (0 means never picked).
 - **mw** — weight in math mode.
+- **base0**, **ppu0**, **norm**, **adj** — alignment (`hwcs_align.py`, run by the library check): the
+  values the box gave, the change that brought the variant in line with its kind (`dy` in x-heights,
+  `f` size factor), and a manual correction (`libtool.py adjust`: `up`, `scale`). `"align_off": true`
+  at the top of the file: alignment turned off for this library (`libtool.py align --off`).
 - **src** — where the glyph came from:
   - T: template
   - F: free-form

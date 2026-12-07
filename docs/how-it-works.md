@@ -45,6 +45,14 @@ for what is new.
 `extract_template.py` finds the corner marks, corrects perspective, reads the page code and cuts
 every box into a glyph variant with its baseline and x-height.
 
+Few people keep every box on the guide lines: capitals on one page come out twice as tall as on
+another, a `p` gets lifted so its tail ends on the baseline. `hwcs_align.py` brings each variant in
+line with its kind (x-height letters, tall letters, capitals, digits, letters with tails): the bottom
+on the baseline, the height pulled toward your usual height for that character and kind, a tail
+letter's top at the x-height. Only the library's index changes, and it can be undone. The agent
+then looks at one image of every variant on its guide lines and corrects by hand what still looks
+off.
+
 `calibrate.py` then measures **how you write between glyphs** from the sentence and formula lines,
 whose content is known: letter and word spacing, slant, size and baseline wobble, how a line drifts
 off the rule, script sizes and offsets, fraction size and gaps, limits under sums and max/min,
@@ -128,3 +136,4 @@ measures those habits back and renders without problems:
 | `tests/test_hwcs.py` | the one-command flow on Letter, lossless PDF, library and render checks | ~15 s |
 | `tests/test_editing.py` | element numbers, edits that change only their target, undo, the editor and its live server | ~15 s |
 | `tests/test_realism.py` | clipped gaps, baseline drift, math play, risky spot crops, lines in the pen, sliding lines | ~20 s |
+| `tests/test_align.py` | boxes written off the guide lines: every variant aligned with its kind, manual corrections, undo | ~30 s |
