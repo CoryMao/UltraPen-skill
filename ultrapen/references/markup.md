@@ -70,6 +70,7 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
   "sizes": {"section": 1.32, "subsection": 1.1, "bhead": 1.0},
   "leading": 2.78,               // line spacing in x-heights
   "seed": 11, "render_seed": 99, // change to get a different random handwriting realisation
+  "neat": 0,                     // 0..1: tidier than the writer measured: size and baseline wobble times (1 - neat)
   "hand": {}                     // override single handwriting habits (below), e.g. {"word_space": 0.9}
 }
 ```

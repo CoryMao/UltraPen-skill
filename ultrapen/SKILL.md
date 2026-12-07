@@ -178,7 +178,9 @@ airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.
      hwcs/out/report.json "<words>"` or `qa.py math --library hwcs/lib "<latex>"`);
    - a letter too high, low, big or small: `libtool.py adjust hwcs/lib <id> --up/--scale` (step 4);
    - wrong text: edit `content.md`; a display too wide: split it;
-   - a habit that looks off on the sheet: override it in `config.json` -> `"hand"`.
+   - a habit that looks off on the sheet: override it in `config.json` -> `"hand"`;
+   - letters that bounce in size or height more than the user wants (their own natural lines may
+     wobble a lot): `config.json` -> `"neat": 0.5` (0 as measured, 1 none).
 4. The user reads the final pages (they know the content best); fix what they report the same way.
    A full proofread on request: `qa.py tiles --report hwcs/out/report.json`. The checklist is in
    [references/pitfalls.md](references/pitfalls.md).

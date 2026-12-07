@@ -31,6 +31,11 @@ DEFAULT_CFG = {
 }
 
 
+# "neat" in config.json (0..1) scales these down: the writer's size and baseline wobble, per letter and per word,
+# and the drift/tilt of a line (0 = as measured, 0.5 = half, 1 = none).  Explicit "hand" values still win.
+NEAT_KEYS = ('word_dy', 'word_size', 'jit_y', 'jit_size', 'line_tilt')
+
+
 def load_cfg(path):
     cfg = json.loads(json.dumps(DEFAULT_CFG))
     if path:
@@ -356,6 +361,10 @@ def setup(args_cfg, library, figures, content_path, calibrated=True, edits=None,
     cfg = load_cfg(args_cfg)
     E.set_style(cfg)
     E.set_library(E.Lib(library), calibrated=calibrated)     # applies LIB/style.json (writer's habits)
+    neat = min(1.0, max(0.0, float(cfg.get('neat') or 0.0)))
+    if neat:                                                    # tidier than measured: less size/height wobble
+        for k in NEAT_KEYS:
+            E.HAND[k] = E.HAND[k] * (1.0 - neat)
     if cfg.get('hand'):                                         # manual overrides from config.json
         E.HAND.update({k: v for k, v in cfg['hand'].items() if k in E.DEFAULT_HAND})
     if edits:                                                   # 'hand' edits: global writing habits
