@@ -10,7 +10,8 @@ solid line.  After extract_template.py (which aligns the library):
     shrinks to a few percent of the kind's usual height;
   - every tail letter's top is near the x-height;
   - libtool.py adjust keeps a manual correction through a new alignment; align --off puts every variant back
-    where its box had it (manual corrections kept) and stays off through the library check.
+    where its box had it (manual corrections kept) and stays off through the library check;
+  - "neat" in config.json scales the size and baseline wobble down; explicit "hand" values still win.
 """
 import argparse, json, os, subprocess, sys, tempfile
 import numpy as np
@@ -119,6 +120,23 @@ def main():
     bad = [i for i in rawd if i != gid and max(abs(off[i][0] - rawd[i][0]), abs(off[i][1] - rawd[i][1])) > 1e-3]
     if bad or abs(off[gid][0] - rawd[gid][0] - 0.2) > 0.02:
         fails.append(f'align --off did not restore the boxes ({len(bad)} variants differ)')
+    # "neat": 0.5 halves the wobble the library's habits give; "hand" overrides it
+    import render_sheet as RS, hwcs_engine as E
+    content = os.path.join(work, 'content.md')
+    open(content, 'w', encoding='utf-8').write('Neat and tidy.\n')
+    for neat, hand in ((0.0, {}), (0.5, {}), (0.5, {'jit_y': 0.07})):
+        cfg = os.path.join(work, 'cfg.json')
+        json.dump({'paper': 'A4', 'neat': neat, 'hand': hand}, open(cfg, 'w', encoding='utf-8'))
+        RS.setup(cfg, lib, [], content)
+        got_h = {k: E.HAND[k] for k in RS.NEAT_KEYS}
+        if neat == 0.0:
+            ref = got_h
+            continue
+        for k in RS.NEAT_KEYS:
+            want = hand.get(k, ref[k] * 0.5)
+            if abs(got_h[k] - want) > 1e-9:
+                fails.append(f'neat {neat} hand {hand}: {k} {got_h[k]} (want {want})')
+    print('   neat 0.5: ' + ', '.join(f'{k} {ref[k]:.3f} -> {ref[k] * 0.5:.3f}' for k in RS.NEAT_KEYS))
     print(f'files in {work}')
     if fails:
         print('FAIL:\n  ' + '\n  '.join(fails))
