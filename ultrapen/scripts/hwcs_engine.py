@@ -301,6 +301,9 @@ class Lib:
         return None
 
     def pick(self, ch, mathmode=False):
+        if len(ch) != 1:              # e.g. "\\lvertAx" from a macro glued to its argument: a command, not a glyph
+            warn('unknown_cmd', ch if ch.startswith('\\') else '"%s"' % ch)
+            return None
         key = self.resolve(ch)
         if key is None:
             warn('missing', ch)
@@ -675,8 +678,35 @@ def mspace(a, b, st):
 TOK = re.compile(r"\\[a-zA-Z]+\*?|\\.|[{}^_]|\s+|.")
 
 
+OLD_FONTS = {'rm': 'mathrm', 'bf': 'mathbf', 'it': 'mathit', 'cal': 'mathcal', 'sf': 'mathsf', 'tt': 'mathtt'}
+OLD_FONT_RE = re.compile(r'\{\s*\\(rm|bf|it|cal|sf|tt)(?![a-zA-Z])\s*')
+
+
+def old_font_switches(src):
+    """plain TeX font switches at the start of a group: {\\rm world} -> {\\mathrm{world}}"""
+    out, i = '', 0
+    while True:
+        g = OLD_FONT_RE.search(src, i)
+        if not g:
+            return out + src[i:]
+        depth, j = 0, g.start()
+        while j < len(src):                     # the group's closing brace
+            if src[j] == '\\':
+                j += 2
+                continue
+            depth += (src[j] == '{') - (src[j] == '}')
+            j += 1
+            if depth == 0:
+                break
+        inner = src[g.end():j - 1] if depth == 0 else src[g.end():]
+        out += src[i:g.start()] + '{\\' + OLD_FONTS[g.group(1)] + '{' + old_font_switches(inner) + '}}'
+        i = j
+
+
 class MathParser:
     def __init__(self, src):
+        if '\\' in src:
+            src = old_font_switches(src)
         self.t = [x for x in TOK.findall(src)]
         self.p = 0
 
@@ -973,6 +1003,7 @@ class MathParser:
         # scripts
         sup = sub = None
         primes = 0
+        raised = False
         while True:
             nx = self.peek()
             if nx == "'":
@@ -980,7 +1011,11 @@ class MathParser:
                 primes += 1
             elif nx == '^':
                 self.next()
-                sup = self.parse_script(st.limit() if limits else st.script())
+                rs = None if limits else self.raised_script()
+                if rs:                                   # ^* ^\prime ^\dagger: a mark at the top-right corner
+                    sup, raised = raised_box(rs, st), True
+                else:
+                    sup = self.parse_script(st.limit() if limits else st.script())
             elif nx == '_':
                 self.next()
                 sub = self.parse_script(st.limit() if limits else st.script(sub=True))
@@ -993,8 +1028,30 @@ class MathParser:
             else:
                 break
         if primes or sup or sub:
-            base = attach(base, sup, sub, primes, st, limits, cls)
+            base = attach(base, sup, sub, primes, st, limits, cls, raised=raised and sup is not None)
         return (base, cls)
+
+    def raised_script(self):
+        """the superscript coming next is one raised mark (*, \\ast, \\star, \\prime, \\dagger, \\circ, \\degree,
+        braced or not)?  -> that character (the tokens are consumed), else None"""
+        p, toks = self.p, []
+        while p < len(self.t) and self.t[p].isspace():
+            p += 1
+        if p < len(self.t) and self.t[p] == '{':
+            q = p + 1
+            while q < len(self.t) and self.t[q] != '}':
+                if not self.t[q].isspace():
+                    toks.append(self.t[q])
+                q += 1
+            end = q + 1
+        elif p < len(self.t):
+            toks, end = [self.t[p]], p + 1
+        else:
+            return None
+        ch = RAISED_TOKENS.get(toks[0]) if len(toks) == 1 else None
+        if ch:
+            self.p = end
+        return ch
 
     def parse_group(self, st):
         if self.peek() == '{':
@@ -1370,7 +1427,33 @@ def want_limits(mode, st):
     return bool(st.display)
 
 
-def attach(base, sup, sub, primes, st, limits, cls):
+# superscripts that are one small mark written high: placed by their ink at the base's top-right corner, at a
+# size of their own (they do not follow sup_min/sup_max, which come from letters and digits)
+RAISED_TOKENS = {'*': '*', '\\ast': '*', '\\star': '*', '\\prime': '′', '\\dagger': '†', '\\ddagger': '‡',
+                 '\\circ': '°', '\\degree': '°', '°': '°', '†': '†', '‡': '‡'}
+RAISED_INK = {'*': 0.7, '′': 0.6, '†': 0.85, '‡': 0.85, '°': 0.4}       # ink height, x-heights of the base
+
+
+def scale_box(b, k):
+    for it in b.items:
+        it['x'] *= k
+        it['y'] *= k
+        if 's' in it:
+            it['s'] *= k
+    b.w, b.h, b.d = b.w * k, b.h * k, b.d * k
+    return b
+
+
+def raised_box(ch, st):
+    """the mark at RAISED_INK x-heights of ink, whatever size it was written in its box"""
+    b = glyph_box(ch, 1.0, st.bold, True, st.color, ls=0.04)
+    ink = b.h + b.d
+    if ink < 0.05:
+        return b
+    return scale_box(b, RAISED_INK.get(ch, 0.6) * st.size * (1 + rn(HAND['jit_size'])) / ink)
+
+
+def attach(base, sup, sub, primes, st, limits, cls, raised=False):
     s = st.size
     H = HAND
     out = Box(0.0, base.h, base.d)
@@ -1406,8 +1489,11 @@ def attach(base, sup, sub, primes, st, limits, cls):
         tag_box(sup, 'sup')
     if sub is not None:
         tag_box(sub, 'sub')
+    if raised:      # ink centre a little below the top of the base (x-height at least, a tall base: its top)
+        top = min(max(base.h, 1.0 * s), 1.75 * s) if not base.tall else base.h
+        up = top - 0.08 * s - 0.5 * (sup.h - sup.d) + rn(0.04) * s
     if sup is not None and sub is not None:
-        up = max(hp('supsub_up') * s, base.h - 0.55 * sup.h - (0.1 * s))
+        up = up if raised else max(hp('supsub_up') * s, base.h - 0.55 * sup.h - (0.1 * s))
         if primes:
             up = max(up, 0.95 * s)
         sdn = hp('supsub_dn') * s
@@ -1420,9 +1506,10 @@ def attach(base, sup, sub, primes, st, limits, cls):
         out.h = max(out.h, up + sup.h)
         out.d = max(out.d, dn + sub.d)
     elif sup is not None:
-        up = max(hp('sup_min') * s, base.h - 0.6 * sup.h)
-        if not base.tall:
-            up = min(up, hp('sup_max') * s)
+        if not raised:
+            up = max(hp('sup_min') * s, base.h - 0.6 * sup.h)
+            if not base.tall:
+                up = min(up, hp('sup_max') * s)
         if primes:
             up = max(up, 1.0 * s)
         out.add(sup, out.w + 0.02 * s, up)
@@ -1963,6 +2050,11 @@ def fig_image(fn, opts=None):
         bg.alpha_composite(im)
         im = bg
     im = im.convert('RGB')
+    a = np.asarray(im)
+    if (a.min(2) >= 248).any():          # near-white (JPEG / generated-image noise) prints as a faint grey box
+        a = a.copy()
+        a[a.min(2) >= 248] = 255
+        im = Image.fromarray(a)
     if opts.get('crop'):
         im = im.crop(opts['crop'])
     elif opts.get('trim', True):

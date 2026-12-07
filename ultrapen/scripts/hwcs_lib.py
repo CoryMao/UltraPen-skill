@@ -224,7 +224,28 @@ def shape_vector(libdir, g, U=SHAPE_U, top=2.4, bottom=1.4, width=4.0, nbins=12,
     if y1 <= y0 or x1 <= x0:
         return None
     c[y0:y1, x0:x1] = im[y0 - dy:y1 - dy, x0 - dx:x1 - dx]
+    return _direction_histogram(c, nbins, cell)
+
+
+def shape_vector_own_size(libdir, g, S=32, nbins=12, cell=8):
+    """the same histogram with the glyph scaled to its own ink box: copies written at different sizes or
+    heights still match, so a "looks like" from shape_vector that is only a size difference goes away"""
+    a = np.asarray(Image.open(os.path.join(libdir, g['file'])).convert('L')).astype(np.float32) / 255
+    ys, xs = np.where(a > 0.3)
+    if len(ys) == 0:
+        return None
+    a = a[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    k = (S - 4) / max(a.shape)
+    im = cv2.resize(a, (max(1, round(a.shape[1] * k)), max(1, round(a.shape[0] * k))), interpolation=cv2.INTER_AREA)
+    c = np.zeros((S, S), np.float32)
+    y0, x0 = (S - im.shape[0]) // 2, (S - im.shape[1]) // 2
+    c[y0:y0 + im.shape[0], x0:x0 + im.shape[1]] = im
+    return _direction_histogram(c, nbins, cell)
+
+
+def _direction_histogram(c, nbins, cell):
     c = cv2.GaussianBlur(c, (0, 0), 1.0)
+    H, W = c.shape
     gx, gy = cv2.Sobel(c, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(c, cv2.CV_32F, 0, 1, ksize=3)
     mag = np.hypot(gx, gy)
     b = (np.arctan2(gy, gx) % (2 * np.pi)) / (2 * np.pi) * nbins
@@ -278,26 +299,33 @@ def check_library(libdir, idx=None, like_ratio=0.7, min_own=1.5, single=1.0, unl
     Returns (findings, info): findings = [{'id', 'ch', 'why', 'like', 'siblings', 'lookalikes'}]."""
     idx = idx or load_index(libdir)
     pool = [g for g in idx['glyphs'] if g.get('on', True) and g['src'] != 'Y']
-    keep, V = [], []
+    keep, V, Vn = [], [], []
     for g in pool:
         v = shape_vector(libdir, g)
-        if v is not None:
+        vn = shape_vector_own_size(libdir, g) if v is not None else None
+        if vn is not None:
             keep.append(g)
             V.append(v)
+            Vn.append(vn)
     info = {'variants': len(keep), 'spread': None, 'checked': [g['id'] for g in keep]}
     if len(keep) < 2:
         return [], info
-    V = np.array(V)
-    D = np.sqrt(np.maximum(0, 2 - 2 * V @ V.T))
-    np.fill_diagonal(D, np.inf)
     chars = [g['ch'] for g in keep]
     groups = {}
     for i, ch in enumerate(chars):
         groups.setdefault(ch, []).append(i)
-    own = np.array([D[i, [j for j in groups[ch] if j != i]].min() if len(groups[ch]) > 1 else np.nan
-                    for i, ch in enumerate(chars)])
-    spread = float(np.nanmedian(own)) if np.isfinite(own).sum() >= 8 else 0.15
-    spread = max(spread, 0.05)
+
+    def distances(V):
+        V = np.array(V)
+        D = np.sqrt(np.maximum(0, 2 - 2 * V @ V.T))
+        np.fill_diagonal(D, np.inf)
+        # nearest other copy; an identical copy (the same page read twice) is no copy
+        own = np.array([min((D[i, j] for j in groups[ch] if j != i and D[i, j] > 0.003), default=np.nan)
+                        for i, ch in enumerate(chars)])
+        spread = float(np.nanmedian(own)) if np.isfinite(own).sum() >= 8 else 0.15
+        return D, own, max(spread, 0.05)
+    D, own, spread = distances(V)
+    Dn, own_n, spread_n = distances(Vn)
     info['spread'] = round(spread, 4)
     flags = {}
     for gid, why in outliers(libdir, idx).items():
@@ -332,12 +360,16 @@ def check_library(libdir, idx=None, like_ratio=0.7, min_own=1.5, single=1.0, unl
         other = [(D[i, js].min(), c2, js) for c2, js in groups.items() if not alike(ch, c2)]
         if not other:
             continue
-        best, c2, _ = min(other, key=lambda t: t[0])
+        best, c2, js2 = min(other, key=lambda t: t[0])
         o = own[i]
-        if (np.isfinite(o) and best < like_ratio * o and o > min_own * spread) or (not np.isfinite(o) and best < single * spread):
+        # at its own size too: a copy written bigger or higher than the others is not another character
+        bn, on = Dn[i, js2].min(), own_n[i]
+        same_n = (bn < on) if np.isfinite(on) else (bn < single * spread_n)
+        if same_n and ((np.isfinite(o) and best < like_ratio * o and o > min_own * spread) or
+                       (not np.isfinite(o) and best < single * spread)):
             flags.setdefault(g['id'], []).append(f'looks like {c2}')
             like[g['id']] = c2
-        elif np.isfinite(o) and o > unlike * spread:
+        elif np.isfinite(o) and o > unlike * spread and not (np.isfinite(on) and on < unlike * spread_n):
             flags.setdefault(g['id'], []).append('unlike its copies')
         a = np.asarray(Image.open(os.path.join(libdir, g['file'])).convert('L')).astype(np.float32) / 255
         if stray_pieces(a, g['ppu']):
@@ -422,6 +454,59 @@ def check_sheet(libdir, findings, out_png, U=36, rows_per_sheet=14):
     return paths
 
 
+# pairs of characters that must read differently but that a quick hand often writes alike; the stroke
+# histograms do not tell them apart reliably (an x with a flat top reads as π in "max"), so the check shows
+# every variant of both side by side instead (review/confusable.png)
+CONFUSABLE = [('x', 'π'), ('n', 'u'), ('u', 'v'), ('v', 'r'), ('n', 'h'), ('a', 'α'), ('a', 'o'), ('e', 'c'),
+              ('t', '+'), ('5', 'S'), ('2', 'z'), ('9', 'g'), ('9', 'q'), ('y', 'γ'), ('ε', 'e'), ('1', '7'),
+              ('4', '9'), ('B', 'β'), ('b', '6'), ('8', 'δ')]
+
+
+def confusable_sheet(libdir, out_png, U=30, per_side=7):
+    """one row per pair of CONFUSABLE characters the library has: all variants of both, the ones nearest
+    to the other character first.  -> (path or None, ['x/π', ...])"""
+    idx = load_index(libdir)
+    by = {}
+    for g in idx['glyphs']:
+        if g.get('on', True) and g['src'] != 'Y':
+            by.setdefault(g['ch'], []).append(g)
+    pairs = [(a, b) for a, b in CONFUSABLE if a in by and b in by]
+    if not pairs:
+        return None, []
+    vec = {}
+
+    def v(g):
+        if g['id'] not in vec:
+            vec[g['id']] = shape_vector_own_size(libdir, g)
+        return vec[g['id']]
+
+    def nearest_first(gs, others):
+        ref = [v(o) for o in others if v(o) is not None]
+        if not ref:
+            return gs
+        c = np.mean(ref, 0)
+        return sorted(gs, key=lambda g: np.linalg.norm(v(g) - c) if v(g) is not None else 9.0)
+    f_lab, f_id = font(int(U * 0.62)), font(max(9, int(U * 0.3)))
+    cw, rh, lab = int(2.0 * U), int(3.8 * U) + int(U * 0.45), int(2.6 * U)
+    W = lab + cw * per_side * 2 + 40
+    sheet = Image.new('RGB', (W, rh * len(pairs) + 4), 'white')
+    d = ImageDraw.Draw(sheet)
+    for r, (a, b) in enumerate(pairs):
+        y = r * rh
+        d.text((8, y + int(U * 1.5)), f'{a} / {b}', fill=(0, 0, 0), font=f_lab)
+        x = lab
+        for ch, color, others in ((a, (0, 0, 0), by[b]), (b, (40, 70, 170), by[a])):
+            for g in nearest_first(by[ch], others)[:per_side]:
+                sheet.paste(_cell(libdir, g, U, 2.0, color), (x, y + int(U * 0.45)))
+                d.text((x + 3, y + 2), g['id'], fill=(120, 120, 120), font=f_id)
+                x += cw
+            x = lab + cw * per_side + 20
+        d.line([(lab + cw * per_side + 10, y + 4), (lab + cw * per_side + 10, y + rh - 6)], fill=(200, 200, 200))
+        d.line([(0, y + rh - 1), (W, y + rh - 1)], fill=(215, 215, 215))
+    sheet.save(out_png)
+    return out_png, [f'{a}/{b}' for a, b in pairs]
+
+
 def report_check(libdir, out_png=None):
     """align the variants (hwcs_align.normalize), run check_library, write LIB/review/check.json + check.png
     and align.png, and print what to look at"""
@@ -435,7 +520,7 @@ def report_check(libdir, out_png=None):
     rev = os.path.join(libdir, 'review')
     os.makedirs(rev, exist_ok=True)
     for old in os.listdir(rev):
-        if (old.startswith('check') or old.startswith('align')) and old.endswith('.png'):
+        if (old.startswith('check') or old.startswith('align') or old == 'confusable.png') and old.endswith('.png'):
             os.remove(os.path.join(rev, old))
     align = AL.align_sheet(libdir, os.path.join(rev, 'align.png'))
     print('alignment review:', ', '.join(align))
@@ -445,6 +530,10 @@ def report_check(libdir, out_png=None):
     json.dump({'findings': findings, **info}, open(os.path.join(rev, 'check.json'), 'w', encoding='utf-8'),
               ensure_ascii=False, indent=1)
     print(f'library check: {info["variants"]} variants compared ({time.time() - t0:.1f}s)')
+    conf, pairs = confusable_sheet(libdir, os.path.join(rev, 'confusable.png'))
+    if conf:
+        print(f'  easily confused pairs ({", ".join(pairs)}): {conf} - a variant that reads as the other character '
+              f'of its row (an x with a flat top reads as π): libtool.py disable LIB ID')
     if not findings:
         print('  nothing to look at: no variant reads as another character or is cut badly')
         return findings, []

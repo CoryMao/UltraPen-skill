@@ -5,7 +5,7 @@ prints what to do next.  The work folder (default hwcs/) keeps the state in hwcs
   hwcs.py start  SHEET.tex|SHEET.pdf --paper A4|Letter [--library LIB.zip|LIB/] [--effort quick|standard|thorough]
                  convert the sheet, set the paper, compare the text with the original, plan the template
   hwcs.py plan   [--preview]            plan the template again (after editing hwcs/content.md)
-  hwcs.py ingest FILLED.pdf [p2.jpg ...] [--fresh]
+  hwcs.py ingest FILLED.pdf [p2.jpg ...] [--fresh] [--add-again]
                  extract glyphs and habits from the filled template pages (every template of this work folder),
                  check the library (one review image), check coverage
   hwcs.py supplement [--chars "..."]    a short template with only what is missing (or these characters)
@@ -140,12 +140,18 @@ def cmd_start(a, st):
     json.dump(cfg, open(st['config'], 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(f'   paper: {paper}, {cfg.get("orientation", "landscape")}, {cfg.get("pages", 2)} page(s) x '
           f'{cfg.get("columns", 4)} columns ({dt:.0f}s)')
-    print('2. comparing the text with the original')
-    out, dt = run([script('qa.py'), 'text', '--content', st['content'], '--source', src], quiet=True)
+    ref = src
+    if ext == '.tex':                # the PDF made from the .tex is an independent reference; the .tex itself
+        import tex_to_markup as T    # only checks the converter against itself
+        ref = T.compiled_pdf(src) or src
+    print('2. comparing the text with the original' + (f' ({os.path.basename(ref)})' if ref != src else
+                                                       ' (no PDF of it next to the .tex: compared with itself, '
+                                                       'only leftovers are found)' if ext == '.tex' else ''))
+    out, dt = run([script('qa.py'), 'text', '--content', st['content'], '--source', ref], quiet=True)
     open(st.W('text_diff.txt'), 'w', encoding='utf-8').write(out)
     lines = out.strip().splitlines()
-    print(f'   {lines[-1] if lines else "no output"} - every difference listed in {st.W("text_diff.txt")} must be '
-          f'explained (math, hyphenation) or fixed in content.md')
+    print(f'   {lines[-1] if lines else "no output"} - every difference and suspicious line listed in '
+          f'{st.W("text_diff.txt")} must be explained (math, hyphenation, header) or fixed in content.md')
     if a.library:
         st['library'] = open_library(a.library, st.work)
         print(f'   saved library: {st["library"]}')
@@ -196,6 +202,8 @@ def cmd_ingest(a, st):
         args += ['--layout', lay]
     if fresh or a.fresh:
         args.append('--fresh')
+    elif getattr(a, 'add_again', False):
+        args.append('--add-again')
     run(args)
     st['library'] = lib
     coverage(st)
@@ -552,6 +560,8 @@ def main():
     p = sp.add_parser('ingest')
     p.add_argument('files', nargs='+')
     p.add_argument('--fresh', action='store_true', help='start the library anew')
+    p.add_argument('--add-again', action='store_true', help='pages read before add extra variants '
+                   '(default: they replace that page\'s earlier glyphs)')
     p = sp.add_parser('supplement')
     p.add_argument('--chars', help='boxes for exactly these characters (default: whatever the sheet still lacks)')
     p = sp.add_parser('render')

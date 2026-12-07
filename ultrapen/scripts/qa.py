@@ -86,8 +86,8 @@ def norm_words(s):
 
 
 def strip_markup(t):
-    t = re.sub(r'\$[^$]*\$', ' ', t)
-    t = re.sub(r'^\$\$.*$', ' ', t, flags=re.M)
+    t = re.sub(r'^\$\$.*$', ' ', t, flags=re.M)          # display lines first: "$$" would pair with inline "$"
+    t = re.sub(r'\$[^$\n]*\$', ' ', t)
     t = re.sub(r'^%%.*$', ' ', t, flags=re.M)
     t = re.sub(r'\[fig [^\]]*\]', ' ', t)
     t = re.sub(r'\[\[[^|\]]*\|', ' ', t).replace(']]', ' ')
@@ -117,7 +117,29 @@ def cmd_text(a):
         n += 1
         ctx = ' '.join(orig[max(0, i1 - 3):i1])
         print(f'{tag:8} ...{ctx} | ORIGINAL: {o!r}  MARKUP: {m!r}')
-    print(f'{n} differences ({len(orig)} words in original, {len(mine)} in markup)')
+    sus = suspicious_lines(a.content)
+    for k, ln, why in sus:
+        print(f'suspect  line {k}: {ln[:70]!r} - {why}')
+    print(f'{n} differences ({len(orig)} words in original, {len(mine)} in markup)'
+          + (f', {len(sus)} suspicious line(s)' if sus else ''))
+
+
+def suspicious_lines(content):
+    """markup lines that look like conversion leftovers (the word comparison skips numbers and commands):
+    a paragraph that is only a number ("\\fontsize{8}{9.1}" -> "9.1"), LaTeX commands in plain text"""
+    out = []
+    for k, ln in enumerate(open(content, encoding='utf-8'), 1):
+        s = ln.strip()
+        if not s or s.startswith(('%%', '$$', '[fig', '[space', '[colbreak')):
+            continue
+        if re.fullmatch(r'[-+]?(\d+\.?\d*|\.\d+)\s*(\\\\)?', s):
+            out.append((k, s, 'only a number (left over from a dropped LaTeX command?)'))
+            continue
+        text = re.sub(r'`[^`]*`', ' ', re.sub(r'\$[^$]*\$', ' ', s))
+        cmd = re.search(r'(?<!\\)\\[a-zA-Z]{2,}', text)
+        if cmd:
+            out.append((k, s, f'LaTeX command {cmd.group(0)} outside math'))
+    return out
 
 
 def placed_items(rep):
