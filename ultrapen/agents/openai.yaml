@@ -1,0 +1,6 @@
+interface:
+  display_name: "UltraPen"
+  short_description: "Turn a LaTeX/PDF cheat sheet, homework or notes into pages in your own handwriting"
+  default_prompt: "Use $ultrapen to turn my cheat sheet (or homework, notes) into handwritten pages. Ask me for the document first (and my saved handwriting library, if I have one); then make me a handwriting template for it."
+policy:
+  allow_implicit_invocation: true

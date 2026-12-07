@@ -1,0 +1,214 @@
+---
+name: ultrapen
+description: Turn a LaTeX/PDF document (cheat sheet, homework, notes) into pages in the user's own handwriting. Builds a handwriting template from the document itself (only the characters it uses, sentences and formulas copied from it) on the user's paper (A4 or Letter), extracts glyphs and writing habits from the filled template, fills gaps with a short supplement template, keeps the original figures/colours, auto-fits, and checks the result automatically (lossless PDF). Use for handwritten cheat sheets, homework or notes / 手写小抄、手写作业.
+---
+
+# UltraPen
+
+Works in any agent harness that can run `python3` (3.9+) and view images (Claude Code, Codex, ...).
+`SKILL` = the folder containing this file. If `scripts/` is missing next to this file (only SKILL.md
+was installed), ask the user for `ultrapen.zip` and unzip it first.
+
+Two things make the result look like the writer: the **shapes** of their glyphs (boxes on a
+template) and their **habits between glyphs** - spacing, slant, wobble, script sizes, brackets,
+fractions, limits (sentences and formulas copied naturally, measured into `LIB/style.json`). The
+template is generated **from the user's sheet**: boxes only for the characters it uses, sentences
+and formulas taken from it. So the typed sheet comes first, the handwriting second.
+
+## 0. Intake - ALWAYS first, before any processing
+
+Ask in ONE message, in the user's language, and wait for the answers and files:
+
+1. **Paper: A4 or US Letter?** (A4 in China, Europe and most countries; Letter in the US and
+   Canada.) The templates they print and the finished sheet are both made for this paper - ask even
+   when the original sheet names one.
+2. **The cheat sheet (or homework, notes: any typed document; "sheet" below), finished or nearly.** The LaTeX source (`.tex` + figure files) is best: the
+   math converts exactly. A PDF also works, but you will have to re-type its formulas. Confirm
+   pages/sides (default: same as the original) and the header text.
+3. **A saved handwriting library** from an earlier run (`*_library.zip`), if they have one. If not,
+   nothing else is needed yet: tell them that a handwriting template made for this sheet comes next
+   (about 25 minutes of writing the first time; with a saved library only what is new, usually a
+   few minutes).
+4. **Colours** (default: match the original - ink black, headings in the original heading
+   colour) and whether figures stay as the original images (default: yes, pasted unchanged).
+
+Only if they cannot write a template: a handwriting font file or photos of their own notes (see
+[references/by-hand.md](references/by-hand.md)).
+
+## 1. Setup (once per machine)
+
+```bash
+python3 -m pip install -r "$SKILL/requirements.txt"      # numpy opencv-python-headless pillow pymupdf (+requests)
+python3 "$SKILL/scripts/selftest.py"                       # ~20 s, must print PASS
+```
+
+## The commands
+
+Every stage is one command. Each prints its results and a `NEXT:` line; the state is kept in the
+work folder `hwcs/` (`$H status` shows it).
+
+```bash
+H="python3 $SKILL/scripts/hwcs.py"
+$H start sheet.tex --paper A4 [--library X_handwriting_library.zip] [--effort quick|thorough]
+$H plan [--preview]                     # plan the template again after editing hwcs/content.md
+$H ingest filled.pdf [p2.jpg ...]       # glyphs + habits + library check + coverage
+$H supplement [--chars "ψξ"]            # a short template with only what is still missing
+$H render [--preview] [--final NAME]    # render + automated check + spot crops (+ zip the library)
+$H elements [--find TEXT] [--page P]    # element numbers of the last render (for edits)
+$H edit OP_JSON ... | --undo | --list   # apply edits; render shows before | after (step 8)
+$H editor [--serve]                     # graphical editor: offline page, or live on this computer
+$H edit --import "HWCS1:..."            # apply the code the editor exported
+```
+
+A returning writer whose library covers the sheet: `start` (prints `nothing to write`), then
+`render --final NAME`. The scripts each command runs, and other ways to build a library (font,
+photos of notes, the generic template), are in [references/by-hand.md](references/by-hand.md).
+
+## 2. Sheet -> markup - `start`
+
+`start` converts the sheet into `hwcs/content.md` and `hwcs/config.json`, sets the paper, and
+compares the text with the original (`hwcs/text_diff.txt`). Before the template:
+
+- Fix anything the converter lists under "CHECK these".
+- From a PDF: re-type in LaTeX the formulas of every paragraph marked `%% CHECK-MATH` (page images in
+  `hwcs/pages/`), delete the markers, then `$H plan`. Fractions, sums and scripts never survive PDF
+  text extraction.
+- Explain (math words, hyphenation, moved headings) or fix every difference in `text_diff.txt`.
+- Check `config.json` against the original: orientation, pages, columns, header, colours. Markup and
+  config syntax: [references/markup.md](references/markup.md). Keep each display formula on one line
+  that fits the column; split long ones with `$$>` continuation lines.
+
+The template's sentences and formulas come from the markup, so it must be right first.
+
+## 3. Template for this sheet - `start` / `plan`
+
+The summary gives the pages and the writing time. Each character gets 2-4 boxes by how often it
+appears (`--effort quick` 1-3, `thorough` 3-5), plus a small base set (letters, digits, common
+punctuation); 10 sentences and up to 8 formulas come from the sheet.
+
+- **FIX BEFORE WRITING**: unknown LaTeX commands, formulas wider than a column, missing figures,
+  content that does not fit. Fix the markup and `$H plan` until the list is gone.
+- **With a saved library** it asks only for what the library lacks: characters with too few real
+  variants, and formulas for math habits not measured yet (with 3 sentences as a size reference).
+  **NOTHING TO WRITE**: go to step 6.
+- `--preview` writes `hwcs/template/preview*.png` (the sheet typeset with the library, or printed
+  glyphs on a first template): view it for layout problems; the look is not final.
+
+Send `hwcs/template/template.pdf` with the page count, the writing time and these instructions:
+- Box pages: one character per box, sitting on the solid baseline, small letters up to the dashed
+  line. Fill every box, writing each copy anew (no copy-paste).
+- Sentence and formula pages: copy each line from their sheet onto the ruled line under it, **the
+  way they will write the cheat sheet** - their usual size, spacing, slant, script sizes, fractions
+  and brackets; not imitating the print.
+- All pages: the same pen and size as wanted on the final sheet, any dark ink (the colour is set
+  later).
+- Tablet: import the PDF into GoodNotes/Notability/Procreate etc., write, and export as PDF or PNG of
+  300 dpi or more. Paper: print at 100% on their paper (A4 or Letter, as the template), then scan,
+  or photograph flat in good light with all 4 black corner squares visible.
+
+## 4. Library - `ingest`
+
+`ingest` cuts the glyphs from the filled pages (any order or rotation, every template of this work
+folder), measures the habits from the sentence and formula pages (prints default -> theirs, and adds
+natural variants, source `N`), then runs the library check and the coverage check. Into a saved
+library the glyphs are added and the habits refined.
+
+**Review: one image**, `hwcs/lib/review/check.png`. The library check lists only the variants that
+may read as **another character**, are **unlike their other copies**, sit at an **odd height**,
+carry a **stray mark** or **touch the box edge**. Each row shows the variant (orange), its other
+copies (black) and the character it looks like (blue). Decide every row:
+- wrong, cut or ugly: `python3 "$SKILL/scripts/libtool.py" disable hwcs/lib <id> ...`
+- fine (another way of writing it): `libtool.py ok hwcs/lib <id> ...` - not shown again.
+
+`review/calibration*.png` shows each natural line as `you` / `default` / `calibrated`; the calibrated
+row should be closer to `you`. A value that is clearly wrong can be overridden in `config.json` ->
+`"hand"`. `review/contact*.png` shows every variant, for browsing only.
+
+## 5. Gaps - `supplement`
+
+After a template made for the sheet, usually nothing is missing. If `ingest` prints `NO GLYPH for`
+(a box left empty, a variant disabled, the sheet edited afterwards):
+
+1. **Supplement template** (the default: their real handwriting): `$H supplement` makes one short
+   template on the same paper with only the gaps (`--chars "ψξ"`: exactly these). The user fills it
+   (a few minutes), then `$H ingest filled_supplement.pdf`.
+2. **Image generation** only when the user asks for it or cannot write:
+   [references/imagegen.md](references/imagegen.md).
+3. Anything still missing is drawn with synthetic stand-ins, and the render check lists them.
+
+## 6. Render - `render`
+
+`$H render --preview` is a fast 200-dpi draft while fixing; `$H render --final NAME` renders at 600
+dpi for delivery (about 5 s for 2 pages) and zips the library. It finds the largest handwriting size
+that fits the target pages and writes `hwcs/out/page*.png`, `sheet.pdf` (lossless: exactly the PNG
+pixels, on their paper) and `report.json`. It should print `handwriting habits: calibrated`. If the
+content overflows, shorten it or allow more pages/columns. If the writer's measured spacing is too
+airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.8}`.
+
+## 7. Check - `render` runs it
+
+1. **PROBLEM** lines (missing glyphs, unknown LaTeX commands, overflow, lines touching, ink past a
+   column edge): fix every one. The notes (synthetic stand-ins, small size, library check not done
+   or undecided) are for you to judge.
+2. View the **spot crops** it lists (`hwcs/out/qa/spot*.png`, 4: places with problems first, then
+   the riskiest places: squeezed formulas, matrices, cases, stand-in glyphs, deep nesting; then the
+   busiest formulas): misplaced sub/superscripts, unbalanced brackets, a glyph that reads wrong.
+   Compare with the original.
+3. Fix, then render again:
+   - a glyph that reads wrong: `libtool.py disable` (its id: `qa.py line --report
+     hwcs/out/report.json "<words>"` or `qa.py math --library hwcs/lib "<latex>"`);
+   - wrong text: edit `content.md`; a display too wide: split it;
+   - a habit that looks off on the sheet: override it in `config.json` -> `"hand"`.
+4. The user reads the final pages (they know the content best); fix what they report the same way.
+   A full proofread on request: `qa.py tiles --report hwcs/out/report.json`. The checklist is in
+   [references/pitfalls.md](references/pitfalls.md).
+
+## 8. Edit - `elements` / `edit`
+
+When the user asks for changes ("this formula in blue", "start Statistics on page 2", "the word
+'variance' looks off", a number they read off the graphical editor), turn the request into edit
+ops; the ops, examples and rules are in [references/edits.md](references/edits.md).
+
+1. Find the element numbers: `$H elements --find "Bayes"` (or `--page 1 --col 3`). If the
+   request could mean more than one element or more than one change, ask, listing the candidates
+   (number and first words). Do not guess.
+2. State the ops with their numbers in one line, apply them in one call (one undo step):
+   `$H edit '{"op": "color", "id": 41, "color": "blue"}'`. The first edit locks the handwriting
+   size, so the rest of the sheet keeps its size and look.
+3. `$H render --preview`, look at `hwcs/out/qa/compare.png` (before | after of the changed
+   elements) and send it. Fix any PROBLEM the render check reports (overflow after an edit: undo
+   it with `$H edit --undo`, or `$H edit --unlock` to fit the size again).
+4. When the user is happy: `$H render --final NAME`.
+
+**Graphical editor.** Offer it when the user wants to point at things rather than describe them.
+`$H editor` writes `hwcs/out/editor.html`: one page (about 3 MB) that works offline in any browser.
+Send it; the user clicks elements, picks changes (colour, size, spacing, column/page break, draw a
+block or word anew, glyph variant, text, move, delete, insert, habits, size lock) and copies a code
+`HWCS1:...` or downloads a file. Apply it with `$H edit --import "CODE"` (or the file), then step 3.
+When you run on the user's own computer (Claude Code, Codex CLI/app, WorkBuddy), `$H editor --serve
+--open` serves the page at `http://127.0.0.1:8765/` and applies and re-renders live; it runs until
+stopped, so start it in the background or ask the user to run it in their terminal. In a cloud
+chat, use the offline page. The page shows pictures of their glyphs: it is as personal as the library.
+
+## 9. Deliver
+
+- Send `hwcs/out/page1.png`, `page2.png` and `sheet.pdf` (600 dpi, lossless, on their paper). Print
+  at 100% (actual size) and double-sided; landscape sheets usually need "flip on short edge".
+- Give them the library zip (`render --final NAME` writes `hwcs/NAME_handwriting_library.zip`): it
+  carries the glyphs, `style.json`, the natural lines and the review decisions, so their next sheet
+  needs only a short template with what is new.
+- Say plainly which glyphs are not their real handwriting (image-generated `G`, synthetic `Y`, font
+  `O`) and that a supplement template replaces them (step 5). Say whether the habits were
+  calibrated, and which ones kept the defaults because the sheet does not use them.
+
+## Notes
+
+- Variation comes mainly from the writer's own variants: the same letter picks different variants
+  and repeats are avoided. Every glyph also gets a small random size, baseline, rotation and slant
+  change; shapes are never warped (that made strokes look shaky), and rotation and slant stay small
+  (1 degree, 0.02). With the sentence and formula pages, the size and baseline wobble are the
+  writer's own.
+- Background is pure white. Ink and heading colours come from `config.json`, and `[[#hex|text]]`
+  colours inline text.
+- Figures are pasted unchanged (auto-trimmed; `[fig f.png 0.7 trim=0]` or `crop=x0,y0,x1,y1`).
+- A complete worked example (math and statistics, 2 pages, A4 landscape, 4 columns) is in `examples/math-stats/`.

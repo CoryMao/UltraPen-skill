@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UltraPen editor</title>
+<style>
+:root { --panel: 380px; --accent: #2457c5; --warn: #b3261e; --line: #d9dce3; --bg: #eef0f4; --muted: #666b75; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font: 14px/1.45 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #1d2027; }
+body { display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--line); background: #fff; flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; }
+header .mode { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #fff4d6; color: #7a5300; }
+header .mode.live { background: #dcf3e2; color: #1d6b35; }
+header .sp { flex: 1; }
+button, select, input, textarea { font: inherit; }
+button { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:disabled { opacity: .5; cursor: default; }
+button.danger { color: var(--warn); }
+button.on { background: #e5ecfb; border-color: var(--accent); }
+main { flex: 1; display: flex; min-height: 0; }
+#pages { flex: 1; overflow: auto; background: var(--bg); padding: 18px; }
+.page { position: relative; margin: 0 auto 22px; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.18); }
+.page canvas { display: block; width: 100%; height: auto; }
+.page .no { position: absolute; left: -2px; top: -18px; font-size: 11px; color: var(--muted); }
+.el { position: absolute; border: 1.5px solid transparent; border-radius: 3px; cursor: pointer; }
+.el:hover, .el.hot { border-color: rgba(36,87,197,.75); background: rgba(36,87,197,.06); }
+.el.sel { border-color: var(--accent); background: rgba(36,87,197,.12); }
+.el.pend { border-style: dashed; border-color: #e08a00; }
+.el.sel.pend { border-style: solid; border-color: var(--accent); }
+.el .tag { display: none; position: absolute; left: -1px; top: -16px; font-size: 10.5px; line-height: 15px; padding: 0 4px; background: var(--accent); color: #fff; border-radius: 3px 3px 0 0; white-space: nowrap; pointer-events: none; z-index: 3; }
+.el:hover .tag, .el.hot .tag, .el.sel .tag, body.nums .el .tag { display: block; }
+body.nums .el .tag { background: rgba(36,87,197,.82); }
+.el .badge { position: absolute; right: 1px; top: 1px; font-size: 10px; background: #e08a00; color: #fff; border-radius: 3px; padding: 0 3px; pointer-events: none; }
+aside { width: var(--panel); border-left: 1px solid var(--line); background: #fff; display: flex; flex-direction: column; min-height: 0; }
+#panel { flex: 1; overflow: auto; padding: 12px 14px; }
+#bottom { border-top: 1px solid var(--line); padding: 10px 14px; background: #fafbfc; max-height: 48%; overflow: auto; }
+h2 { font-size: 14px; margin: 0 0 6px; }
+h3 { font-size: 12.5px; margin: 14px 0 6px; color: var(--muted); font-weight: 600; text-transform: none; }
+.muted { color: var(--muted); font-size: 12.5px; }
+.snip { font-size: 12.5px; background: #f4f5f7; border-radius: 5px; padding: 6px 8px; max-height: 90px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+.sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); cursor: pointer; }
+.sw:hover { box-shadow: 0 0 0 2px var(--accent); }
+.chip { border: 1px solid var(--line); border-radius: 12px; padding: 1px 8px; font-size: 12.5px; cursor: pointer; background: #fff; }
+.chip:hover { border-color: var(--accent); }
+.chip.done { background: #fff1d6; border-color: #e08a00; }
+input[type=range] { flex: 1; }
+input[type=number] { width: 70px; }
+textarea { width: 100%; min-height: 70px; border: 1px solid var(--line); border-radius: 6px; padding: 6px; resize: vertical; }
+.glyphs { display: flex; flex-wrap: wrap; gap: 6px; }
+.glyphs .g { border: 1px solid var(--line); border-radius: 5px; padding: 3px; cursor: pointer; text-align: center; font-size: 10px; color: var(--muted); }
+.glyphs .g img { display: block; height: 40px; margin: 0 auto; }
+.glyphs .g.picked { border-color: var(--accent); background: #e5ecfb; }
+.list { margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
+.list li { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; border-bottom: 1px dotted #e3e5ea; }
+.list li span { flex: 1; word-break: break-word; }
+.list li.removed span { text-decoration: line-through; color: var(--muted); }
+.list li button { padding: 0 6px; font-size: 12px; }
+#code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; min-height: 54px; }
+#status { font-size: 12.5px; white-space: pre-wrap; }
+.hint { font-size: 12px; color: var(--muted); margin: 4px 0; }
+.warn { color: var(--warn); }
+details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+#tip { position: fixed; pointer-events: none; z-index: 10; background: #1d2027; color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 4px; display: none; max-width: 360px; }
+@media (max-width: 800px) { main { flex-direction: column; } aside { width: auto; height: 50%; border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <span id="mode" class="mode"></span>
+  <span class="sp"></span>
+  <button id="nums" data-t="numbers"></button>
+  <button id="zout">−</button><span id="zlabel" class="muted"></span><button id="zin">+</button>
+  <button id="zfit" data-t="fit"></button>
+  <button id="lang">EN</button>
+</header>
+<main>
+  <div id="pages"></div>
+  <aside>
+    <div id="panel"></div>
+    <div id="bottom"></div>
+  </aside>
+</main>
+<div id="tip"></div>
+<script>
+'use strict';
+const D = /*__DATA__*/null;
+const TX = {
+  zh: {
+    numbers: '显示编号', fit: '适合宽度', offline: '离线：导出修改交给 AI', live: '实时：本机重排',
+    kinds: {section: '大标题', subsec: '小标题', bhead: '粗体标题', para: '段落', bullet: '要点', num: '编号项', display: '公式', fig: '图'},
+    pick: '点一个元素开始修改（按住 Shift 可多选）。鼠标停在元素上会显示它的编号，也可以直接把编号告诉 AI。',
+    sheet: '整张纸', size: '字号', locked: '已锁定（x 高 {0} mm）：改一处不会让整张纸变大变小', fitted: '自动适配页数（x 高 {0} mm）',
+    lock: '锁定字号', unlock: '重新适配字号', colorKind: '按类型上色', habits: '书写习惯（全篇）', applyHabits: '加入修改',
+    variantAll: '全篇换字形', charPh: '输入一个字符', noVariants: '字库里这个字符只有一种写法', existing: '已有修改',
+    none: '无', color: '颜色', reset: '恢复默认', sizeOf: '大小', spacing: '间距（x 高）', before: '上方', after: '下方',
+    set: '设置', position: '位置', newCol: '从新的一栏开始', newPage: '从新的一页开始', noBreak: '取消换栏', up: '上移', down: '下移',
+    redraw: '重写', redrawBlock: '整块重写', redrawWord: '只重写一个词（点它）：', redrawLine: '重写公式的第 {0} 行',
+    glyph: '换字形', thisOnly: '只这一块', everywhere: '全篇', text: '文字', saveText: '保存文字', textHint: '公式每行以 $$ 开头；格式见 markup.md',
+    figW: '图宽（占栏宽）', del: '删除这一块', delSure: '确定删除？再点一次', insert: '在后面插入（markup）', insertBtn: '插入',
+    multi: '已选 {0} 个元素', pending: '待提交的修改', nothing: '还没有修改。', undoLast: '撤掉最后一条',
+    makeCode: '生成修改代码', copy: '复制', copied: '已复制', download: '下载文件',
+    codeHint: '把这段代码（或下载的文件）发给 AI，说“应用这些修改”。它会运行 hwcs.py edit --import 并重新渲染，再发回前后对比图。',
+    apply: '应用并重排', applying: '正在应用并重排……', undoLive: '撤销上一次', applied: '已应用，正在刷新……', failed: '失败：',
+    sizeLock: '锁定字号', sizeUnlock: '重新适配字号', removeEdit: '去掉已有修改', approx: '颜色是近似预览；其他修改在重排后才看得到。',
+    orphans: '有修改的元素已经不存在（没有应用）：', stale: '内容在生成此页面后改过：编号不变，修改照样有效。',
+    opText: {color: '颜色', size: '大小', space: '间距', break: '换栏', figure: '图宽', reroll: '重写', variant: '字形', hand: '书写习惯',
+      text: '改文字', insert: '插入', delete: '删除', move: '移动'},
+  },
+  en: {
+    numbers: 'Numbers', fit: 'Fit width', offline: 'Offline: export the changes for the agent', live: 'Live: re-renders on this computer',
+    kinds: {section: 'section', subsec: 'subsection', bhead: 'bold heading', para: 'paragraph', bullet: 'bullet', num: 'numbered', display: 'formula', fig: 'figure'},
+    pick: 'Click an element to change it (Shift-click for several). Hovering shows its number; you can also tell the agent the number.',
+    sheet: 'Whole sheet', size: 'Handwriting size', locked: 'Locked (x-height {0} mm): changing one place does not resize the sheet', fitted: 'Fitted to the pages (x-height {0} mm)',
+    lock: 'Lock size', unlock: 'Fit size again', colorKind: 'Colour by kind', habits: 'Writing habits (whole sheet)', applyHabits: 'Add change',
+    variantAll: 'Glyph variant everywhere', charPh: 'a character', noVariants: 'The library has one variant of this character', existing: 'Existing edits',
+    none: 'none', color: 'Colour', reset: 'Default', sizeOf: 'Size', spacing: 'Space (x-heights)', before: 'before', after: 'after',
+    set: 'Set', position: 'Position', newCol: 'Start a new column', newPage: 'Start a new page', noBreak: 'No break', up: 'Move up', down: 'Move down',
+    redraw: 'Draw anew', redrawBlock: 'Whole block', redrawWord: 'One word only (click it):', redrawLine: 'Formula line {0}',
+    glyph: 'Glyph variant', thisOnly: 'This block', everywhere: 'Everywhere', text: 'Text', saveText: 'Save text', textHint: 'Formula lines start with $$; see markup.md',
+    figW: 'Figure width (of the column)', del: 'Delete this block', delSure: 'Really delete? Click again', insert: 'Insert after (markup)', insertBtn: 'Insert',
+    multi: '{0} elements selected', pending: 'Changes to apply', nothing: 'No changes yet.', undoLast: 'Remove the last one',
+    makeCode: 'Make the code', copy: 'Copy', copied: 'Copied', download: 'Download file',
+    codeHint: 'Send this code (or the downloaded file) to the agent and say "apply these edits". It runs hwcs.py edit --import, re-renders and sends a before | after image.',
+    apply: 'Apply and re-render', applying: 'Applying and re-rendering…', undoLive: 'Undo the last apply', applied: 'Applied, reloading…', failed: 'Failed: ',
+    sizeLock: 'lock the size', sizeUnlock: 'fit the size again', removeEdit: 'remove edit', approx: 'Colours are an approximate preview; other changes show after re-rendering.',
+    orphans: 'Edits whose element no longer exists (not applied):', stale: 'The content changed after this page was made: numbers are stable, the edits still apply.',
+    opText: {color: 'colour', size: 'size', space: 'space', break: 'break', figure: 'figure width', reroll: 'draw anew', variant: 'variant', hand: 'habits',
+      text: 'text', insert: 'insert', delete: 'delete', move: 'move'},
+  },
+};
+let L = (localStorage.getItem('hwcs-lang') || navigator.language || 'en').startsWith('zh') ? 'zh' : 'en';
+function t(k, ...a) { let s = (TX[L][k] !== undefined ? TX[L][k] : TX.en[k]); if (typeof s === 'string') a.forEach((v, i) => { s = s.replace('{' + i + '}', v); }); return s; }
+const $ = (s, r = document) => r.querySelector(s);
+function h(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'on') for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
+    else if (k === 'style') e.style.cssText = v;
+    else if (v !== undefined && v !== null && v !== false) e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : String(c));
+  return e;
+}
+
+// ------------------------------------------------------------------ state
+const EL = new Map(D.elements.map(e => [e.id, e]));
+const ORDER = D.elements.map(e => e.id);
+let pending = [];          // new ops
+let removed = [];          // existing edits to remove (objects from D.edits)
+let sizeReq = null;        // 'lock' | 'unlock' | null
+let sel = [];
+let zoom = null;           // px per mm; null = fit
+let delArmed = null;
+const live = D.live && location.protocol.startsWith('http');
+
+function sameTarget(a, b) {
+  if (a.op !== b.op || a.op === 'reroll' || a.op === 'hand' || ['text', 'insert', 'delete', 'move'].includes(a.op)) return false;
+  if (a.op === 'variant') return a.char === b.char && a.id === b.id;
+  if (a.op === 'color') return a.id === b.id && a.kind === b.kind;
+  if (a.op === 'space') return a.id === b.id && Object.keys(a).sort().join() === Object.keys(b).sort().join();
+  return a.id === b.id;
+}
+function addOp(op) {
+  pending = pending.filter(p => !sameTarget(p, op));
+  pending.push(op);
+  refresh();
+}
+function describe(op) {
+  const n = TX[L].opText[op.op] || op.op;
+  const parts = [];
+  if (op.id !== undefined) parts.push('#' + op.id);
+  if (op.kind) parts.push(TX[L].kinds[op.kind] || op.kind);
+  for (const [k, v] of Object.entries(op)) {
+    if (['op', 'id', 'kind'].includes(k)) continue;
+    let s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    if (s.length > 50) s = s.slice(0, 48) + '…';
+    parts.push(k + '=' + s);
+  }
+  return n + ' ' + parts.join(' ');
+}
+
+// ------------------------------------------------------------------ pages
+const pagesEl = $('#pages');
+const canv = [];           // per page: {canvas, ctx, img, orig ImageData}
+function buildPages() {
+  pagesEl.innerHTML = '';
+  D.pages.forEach((p, i) => {
+    const div = h('div', {class: 'page', 'data-p': i + 1});
+    const c = h('canvas', {width: p.w, height: p.h});
+    div.append(h('span', {class: 'no'}, (L === 'zh' ? '第 ' + (i + 1) + ' 页' : 'Page ' + (i + 1))), c);
+    const img = new Image();
+    img.onload = () => { const ctx = c.getContext('2d', {willReadFrequently: true}); ctx.drawImage(img, 0, 0); canv[i] = {c, ctx, orig: ctx.getImageData(0, 0, p.w, p.h)}; paint(i); };
+    img.src = p.src;
+    for (const e of D.elements) for (const pl of e.places) {
+      if (pl.page !== i + 1) continue;
+      const box = h('div', {class: 'el', 'data-id': e.id, style:
+        `left:${(pl.x_mm - 0.8) / D.page_mm[0] * 100}%;top:${(pl.y_mm - 0.4) / D.page_mm[1] * 100}%;` +
+        `width:${(pl.w_mm + 1.6) / D.page_mm[0] * 100}%;height:${(pl.h_mm + 0.8) / D.page_mm[1] * 100}%`},
+        h('span', {class: 'tag'}, '#' + e.id + ' ' + (TX[L].kinds[e.kind] || e.kind)));
+      box.addEventListener('click', ev => { ev.stopPropagation(); select(e.id, ev.shiftKey || ev.metaKey || ev.ctrlKey); });
+      box.addEventListener('mouseenter', ev => hot(e.id, true, ev));
+      box.addEventListener('mousemove', ev => tipMove(ev));
+      box.addEventListener('mouseleave', () => hot(e.id, false));
+      div.append(box);
+    }
+    pagesEl.append(div);
+  });
+  pagesEl.onclick = () => { sel = []; refresh(); };
+  applyZoom();
+}
+const tip = $('#tip');
+function hot(id, on, ev) {
+  document.querySelectorAll(`.el[data-id="${id}"]`).forEach(b => b.classList.toggle('hot', on));
+  if (on) { const e = EL.get(id); tip.textContent = '#' + id + ' · ' + e.text.slice(0, 120); tip.style.display = 'block'; tipMove(ev); }
+  else tip.style.display = 'none';
+}
+function tipMove(ev) { tip.style.left = Math.min(ev.clientX + 14, innerWidth - 370) + 'px'; tip.style.top = (ev.clientY + 16) + 'px'; }
+function hex(c) { c = D.colors[c] || c; if (/^#[0-9a-f]{3}$/i.test(c)) c = '#' + [...c.slice(1)].map(x => x + x).join(''); return c; }
+function rgb(c) { c = hex(c); return [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)); }
+function paint(i) {
+  const cv = canv[i]; if (!cv) return;
+  const img = new ImageData(new Uint8ClampedArray(cv.orig.data), cv.orig.width, cv.orig.height);
+  const sx = cv.orig.width / D.page_mm[0], sy = cv.orig.height / D.page_mm[1];
+  const colorOf = new Map();
+  for (const op of pending) if (op.op === 'color') {
+    if (op.id !== undefined) colorOf.set(op.id, op.color);
+    else for (const e of D.elements) if (e.kind === op.kind && !pending.some(o => o.op === 'color' && o.id === e.id)) colorOf.set(e.id, op.color);
+  }
+  for (const [id, col] of colorOf) {
+    const [r, g, b] = rgb(col);
+    for (const pl of EL.get(id).places) {
+      if (pl.page !== i + 1) continue;
+      const x0 = Math.max(0, Math.floor((pl.x_mm - 1) * sx)), x1 = Math.min(img.width, Math.ceil((pl.x_mm + pl.w_mm + 1) * sx));
+      const y0 = Math.max(0, Math.floor(pl.y_mm * sy)), y1 = Math.min(img.height, Math.ceil((pl.y_mm + pl.h_mm) * sy));
+      const d = img.data;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const k = (y * img.width + x) * 4;
+        const a = 1 - Math.min(d[k], d[k + 1], d[k + 2]) / 255;
+        if (a < 0.04) continue;
+        d[k] = 255 - a * (255 - r); d[k + 1] = 255 - a * (255 - g); d[k + 2] = 255 - a * (255 - b);
+      }
+    }
+  }
+  cv.ctx.putImageData(img, 0, 0);
+}
+function fitZoom() { return (pagesEl.clientWidth - 40) / D.page_mm[0]; }
+function applyZoom() {
+  const z = zoom || fitZoom();
+  document.querySelectorAll('.page').forEach(p => { p.style.width = (z * D.page_mm[0]) + 'px'; });
+  $('#zlabel').textContent = Math.round(z / fitZoom() * 100) + '%';
+}
+
+// ------------------------------------------------------------------ selection and panel
+function select(id, add) {
+  delArmed = null;
+  if (add) sel = sel.includes(id) ? sel.filter(x => x !== id) : [...sel, id];
+  else sel = (sel.length === 1 && sel[0] === id) ? [] : [id];
+  refresh();
+}
+function marks() {
+  const touched = new Map();
+  for (const op of pending) {
+    const ids = op.id !== undefined ? [op.id] : op.kind ? D.elements.filter(e => e.kind === op.kind).map(e => e.id) : [];
+    for (const i of ids) touched.set(i, (touched.get(i) || 0) + 1);
+  }
+  document.querySelectorAll('.el').forEach(b => {
+    const id = +b.dataset.id;
+    b.classList.toggle('sel', sel.includes(id));
+    b.classList.toggle('pend', touched.has(id));
+    let bd = b.querySelector('.badge');
+    if (touched.has(id)) { if (!bd) { bd = h('span', {class: 'badge'}); b.append(bd); } bd.textContent = touched.get(id); }
+    else if (bd) bd.remove();
+  });
+}
+function refresh() { marks(); panel(); bottom(); D.pages.forEach((_, i) => paint(i)); }
+
+function swatches(onPick, current) {
+  const row = h('div', {class: 'row'});
+  for (const [name, c] of Object.entries(D.colors)) row.append(h('span', {class: 'sw', title: name, style: `background:${c}`, on: {click: () => onPick(name)}}));
+  const inp = h('input', {type: 'color', value: current ? hex(current) : '#1f3b8f', on: {change: e => onPick(e.target.value)}});
+  row.append(inp);
+  return row;
+}
+function glyphPicker(onPick, initial) {
+  const wrap = h('div');
+  const inp = h('input', {type: 'text', maxlength: 2, placeholder: t('charPh'), value: initial || '', style: 'width:110px'});
+  const box = h('div', {class: 'glyphs'});
+  const show = () => {
+    box.innerHTML = '';
+    const ch = [...inp.value.trim()].pop() || '';
+    const vs = D.glyphs[ch] || [];
+    if (ch && vs.length < 2) { box.append(h('span', {class: 'muted'}, t('noVariants'))); return; }
+    for (const v of vs) box.append(h('div', {class: 'g', title: v.id, on: {click: () => onPick(ch, v.id)}}, h('img', {src: v.src, alt: v.id}), v.id));
+  };
+  inp.addEventListener('input', show);
+  wrap.append(inp, box);
+  show();
+  return wrap;
+}
+function sect(title, ...kids) { return [h('h3', {}, title), ...kids]; }
+
+function panel() {
+  const P = $('#panel');
+  P.innerHTML = '';
+  if (!sel.length) return sheetPanel(P);
+  if (sel.length > 1) return multiPanel(P);
+  const e = EL.get(sel[0]);
+  const id = e.id;
+  P.append(h('h2', {}, '#' + id + ' · ' + (TX[L].kinds[e.kind] || e.kind)),
+    h('div', {class: 'snip'}, e.text),
+    h('div', {class: 'muted'}, e.places.map(p => (L === 'zh' ? `第${p.page}页 第${p.col}栏` : `page ${p.page} col ${p.col}`)).join(' · ')));
+  if (e.kind !== 'fig') {
+    const cur = pending.find(o => o.op === 'color' && o.id === id);
+    P.append(...sect(t('color'), swatches(c => addOp({op: 'color', id, color: c}), cur && cur.color),
+      h('div', {class: 'row'}, h('button', {on: {click: () => { pending = pending.filter(o => !(o.op === 'color' && o.id === id));
+        D.edits.filter(o => o.op === 'color' && o.id === id && !removed.includes(o)).forEach(o => removed.push(o)); refresh(); }}}, t('reset')))));
+    const sc = (pending.find(o => o.op === 'size' && o.id === id) || D.edits.find(o => o.op === 'size' && o.id === id) || {scale: 1}).scale;
+    const val = h('span', {class: 'muted'}, '×' + (+sc).toFixed(2));
+    const rng = h('input', {type: 'range', min: 0.5, max: 1.8, step: 0.05, value: sc,
+      on: {input: ev => { val.textContent = '×' + (+ev.target.value).toFixed(2); }, change: ev => addOp({op: 'size', id, scale: +(+ev.target.value).toFixed(2)})}});
+    P.append(...sect(t('sizeOf'), h('div', {class: 'row'}, rng, val)));
+  } else {
+    const fw = (pending.find(o => o.op === 'figure' && o.id === id) || {width: e.fig_width || 0.8}).width;
+    const val = h('span', {class: 'muted'}, Math.round(fw * 100) + '%');
+    P.append(...sect(t('figW'), h('div', {class: 'row'}, h('input', {type: 'range', min: 0.1, max: 1, step: 0.05, value: fw,
+      on: {input: ev => { val.textContent = Math.round(ev.target.value * 100) + '%'; }, change: ev => addOp({op: 'figure', id, width: +ev.target.value})}}), val)));
+  }
+  const b = h('input', {type: 'number', step: 0.2, value: 0}), a = h('input', {type: 'number', step: 0.2, value: 0});
+  P.append(...sect(t('spacing'), h('div', {class: 'row'}, t('before'), b, t('after'), a,
+    h('button', {on: {click: () => { const op = {op: 'space', id}; if (+b.value) op.before = +b.value; if (+a.value) op.after = +a.value;
+      if (op.before !== undefined || op.after !== undefined) addOp(op); }}}, t('set')))));
+  const k = ORDER.indexOf(id);
+  P.append(...sect(t('position'),
+    h('div', {class: 'row'},
+      h('button', {on: {click: () => addOp({op: 'break', id, before: 'column'})}}, t('newCol')),
+      h('button', {on: {click: () => addOp({op: 'break', id, before: 'page'})}}, t('newPage')),
+      h('button', {on: {click: () => addOp({op: 'break', id, before: 'none'})}}, t('noBreak'))),
+    h('div', {class: 'row'},
+      h('button', {disabled: k < 1, on: {click: () => addOp({op: 'move', id, after: k >= 2 ? ORDER[k - 2] : 0})}}, '↑ ' + t('up')),
+      h('button', {disabled: k >= ORDER.length - 1, on: {click: () => addOp({op: 'move', id, after: ORDER[k + 1]})}}, '↓ ' + t('down')))));
+  if (e.kind !== 'fig') {
+    const words = h('div', {class: 'row'});
+    for (const w of (e.words || []).slice(0, 80)) {
+      const done = pending.some(o => o.op === 'reroll' && o.id === id && o.word === w);
+      words.append(h('span', {class: 'chip' + (done ? ' done' : ''), on: {click: () => { pending.push({op: 'reroll', id, word: w}); refresh(); }}}, w));
+    }
+    const lines = h('div', {class: 'row'});
+    (e.lines || []).forEach((_, j) => { if (e.lines.length > 1) lines.append(h('button', {on: {click: () => { pending.push({op: 'reroll', id, line: j + 1}); refresh(); }}}, t('redrawLine', j + 1))); });
+    P.append(...sect(t('redraw'), h('div', {class: 'row'}, h('button', {on: {click: () => { pending.push({op: 'reroll', id}); refresh(); }}}, t('redrawBlock'))),
+      ...(e.kind === 'display' ? [lines] : [h('div', {class: 'hint'}, t('redrawWord')), words])));
+    const first = [...(e.words || []).join('')].find(c => (D.glyphs[c] || []).length > 1) || '';
+    P.append(...sect(t('glyph'), glyphPicker((ch, gid) => {
+      const where = h('div', {class: 'row'},
+        h('button', {on: {click: () => addOp({op: 'variant', id, char: ch, glyph: gid})}}, t('thisOnly')),
+        h('button', {on: {click: () => addOp({op: 'variant', char: ch, glyph: gid})}}, t('everywhere')));
+      const old = P.querySelector('.where'); if (old) old.remove();
+      where.classList.add('where'); P.querySelector('.glyphs').after(where);
+    }, first)));
+    const ta = h('textarea', {}, e.edit_text || '');
+    P.append(...sect(t('text'), ta, h('div', {class: 'row'}, h('button', {on: {click: () => {
+      if (ta.value.trim() && ta.value !== (e.edit_text || '')) addOp({op: 'text', id, set: ta.value}); }}}, t('saveText'))),
+      h('div', {class: 'hint'}, t('textHint'))));
+  }
+  const ins = h('textarea', {placeholder: L === 'zh' ? '例如：* 新的要点' : 'e.g. * a new bullet'});
+  P.append(...sect(t('insert'), ins, h('div', {class: 'row'}, h('button', {on: {click: () => { if (ins.value.trim()) addOp({op: 'insert', after: id, markup: ins.value}); }}}, t('insertBtn')))));
+  P.append(h('h3', {}, ''), h('button', {class: 'danger', on: {click: ev => {
+    if (delArmed === id) { addOp({op: 'delete', id}); delArmed = null; sel = []; refresh(); }
+    else { delArmed = id; ev.target.textContent = t('delSure'); } }}}, t('del')));
+}
+
+function multiPanel(P) {
+  P.append(h('h2', {}, t('multi', sel.length)), h('div', {class: 'snip'}, sel.map(i => '#' + i + ' ' + EL.get(i).text.slice(0, 40)).join('\n')));
+  const ids = sel.filter(i => EL.get(i).kind !== 'fig');
+  P.append(...sect(t('color'), swatches(c => { ids.forEach(id => { pending = pending.filter(p => !(p.op === 'color' && p.id === id)); pending.push({op: 'color', id, color: c}); }); refresh(); })));
+  const val = h('span', {class: 'muted'}, '×1.00');
+  P.append(...sect(t('sizeOf'), h('div', {class: 'row'}, h('input', {type: 'range', min: 0.5, max: 1.8, step: 0.05, value: 1,
+    on: {input: ev => { val.textContent = '×' + (+ev.target.value).toFixed(2); }, change: ev => { ids.forEach(id => { pending = pending.filter(p => !(p.op === 'size' && p.id === id)); pending.push({op: 'size', id, scale: +(+ev.target.value).toFixed(2)}); }); refresh(); }}}), val)));
+  P.append(...sect(t('redraw'), h('button', {on: {click: () => { ids.forEach(id => pending.push({op: 'reroll', id})); refresh(); }}}, t('redrawBlock'))));
+}
+
+function sheetPanel(P) {
+  P.append(h('h2', {}, t('sheet')), h('div', {class: 'hint'}, t('pick')));
+  if (D.orphans.length) P.append(h('div', {class: 'warn'}, t('orphans') + ' ' + D.orphans.map(describe).join('; ')));
+  const st = D.locked ? t('locked', D.locked.toFixed(3)) : t('fitted', D.xh_mm.toFixed(3));
+  P.append(...sect(t('size'), h('div', {class: 'muted'}, st), h('div', {class: 'row'},
+    h('button', {class: sizeReq === 'lock' ? 'on' : '', on: {click: () => { sizeReq = sizeReq === 'lock' ? null : 'lock'; refresh(); }}}, t('lock')),
+    h('button', {class: sizeReq === 'unlock' ? 'on' : '', on: {click: () => { sizeReq = sizeReq === 'unlock' ? null : 'unlock'; refresh(); }}}, t('unlock')))));
+  const kindSel = h('select', {}, ...['section', 'subsec', 'bhead', 'para', 'bullet', 'num', 'display'].map(k => h('option', {value: k}, TX[L].kinds[k])));
+  P.append(...sect(t('colorKind'), kindSel, swatches(c => addOp({op: 'color', kind: kindSel.value, color: c}))));
+  const vals = {};
+  const rows = D.hand_keys.map(([k, lo, hi, step]) => {
+    const cur = D.hand[k];
+    const v = h('span', {class: 'muted', style: 'width:48px'}, (+cur).toFixed(3));
+    return h('div', {class: 'row'}, h('span', {style: 'width:92px;font-size:12px'}, k),
+      h('input', {type: 'range', min: lo, max: hi, step, value: cur, on: {input: ev => { v.textContent = (+ev.target.value).toFixed(3); vals[k] = +ev.target.value; }}}), v);
+  });
+  P.append(...sect(t('habits'), ...rows, h('button', {on: {click: () => { if (Object.keys(vals).length) pending.push({op: 'hand', set: {...vals}}); refresh(); }}}, t('applyHabits'))));
+  P.append(...sect(t('variantAll'), glyphPicker((ch, gid) => addOp({op: 'variant', char: ch, glyph: gid}))));
+  const ul = h('ul', {class: 'list'});
+  for (const op of D.edits) {
+    const gone = removed.includes(op);
+    ul.append(h('li', {class: gone ? 'removed' : ''}, h('span', {}, describe(op)),
+      h('button', {title: t('removeEdit'), on: {click: () => { removed = gone ? removed.filter(o => o !== op) : [...removed, op]; refresh(); }}}, gone ? '↺' : '×')));
+  }
+  P.append(...sect(t('existing'), D.edits.length ? ul : h('div', {class: 'muted'}, t('none'))));
+}
+
+// ------------------------------------------------------------------ pending list and export
+function payload() {
+  const p = {v: 1, base: D.base, ops: pending};
+  if (removed.length) p.remove = removed;
+  if (sizeReq) p.size = sizeReq;
+  return p;
+}
+function b64url(bytes) { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+async function makeCode() {
+  const raw = new TextEncoder().encode(JSON.stringify(payload()));
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const cs = new CompressionStream('deflate-raw');
+      const buf = await new Response(new Blob([raw]).stream().pipeThrough(cs)).arrayBuffer();
+      return 'HWCS1:' + b64url(new Uint8Array(buf));
+    } catch (e) { /* fall through */ }
+  }
+  return 'HWCS0:' + b64url(raw);
+}
+function bottom() {
+  const B = $('#bottom');
+  B.innerHTML = '';
+  const n = pending.length + removed.length + (sizeReq ? 1 : 0);
+  B.append(h('h2', {}, t('pending') + (n ? ` (${n})` : '')));
+  if (!n) { B.append(h('div', {class: 'muted'}, t('nothing'))); }
+  const ul = h('ul', {class: 'list'});
+  pending.forEach((op, i) => ul.append(h('li', {}, h('span', {}, describe(op)), h('button', {on: {click: () => { pending.splice(i, 1); refresh(); }}}, '×'))));
+  removed.forEach((op, i) => ul.append(h('li', {}, h('span', {}, t('removeEdit') + ': ' + describe(op)), h('button', {on: {click: () => { removed.splice(i, 1); refresh(); }}}, '×'))));
+  if (sizeReq) ul.append(h('li', {}, h('span', {}, t('size') + ': ' + (sizeReq === 'lock' ? t('sizeLock') : t('sizeUnlock'))), h('button', {on: {click: () => { sizeReq = null; refresh(); }}}, '×')));
+  B.append(ul);
+  if (pending.some(o => o.op === 'color')) B.append(h('div', {class: 'hint'}, t('approx')));
+  if (live) {
+    const status = h('div', {id: 'status'});
+    const go = h('button', {class: 'primary', disabled: !n, on: {click: async () => {
+      go.disabled = true; status.textContent = t('applying');
+      try {
+        const r = await fetch('/api/apply', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-HWCS-Token': D.token}, body: JSON.stringify(payload())});
+        const j = await r.json();
+        if (j.ok) { status.textContent = t('applied'); sessionStorage.removeItem('hwcs-pending'); location.reload(); }
+        else { status.textContent = t('failed') + j.log.split('\n').filter(x => /not applied|PROBLEM|Error|error|stopped/.test(x)).join('\n').slice(0, 800); go.disabled = false; }
+      } catch (e) { status.textContent = t('failed') + e; go.disabled = false; }
+    }}}, t('apply'));
+    const undo = h('button', {on: {click: async () => {
+      status.textContent = t('applying');
+      const r = await fetch('/api/undo', {method: 'POST', headers: {'X-HWCS-Token': D.token}, body: '{}'});
+      const j = await r.json(); if (j.ok) location.reload(); else status.textContent = t('failed') + j.log.slice(-600);
+    }}}, t('undoLive'));
+    B.append(h('div', {class: 'row'}, go, undo, n ? h('button', {on: {click: () => { pending.pop(); refresh(); }}}, t('undoLast')) : null), status);
+  } else {
+    const code = h('textarea', {id: 'code', readonly: true, placeholder: '…'});
+    const mk = h('button', {class: 'primary', disabled: !n, on: {click: async () => { code.value = await makeCode(); code.select(); }}}, t('makeCode'));
+    const cp = h('button', {on: {click: async () => {
+      if (!code.value) code.value = await makeCode();
+      code.select();
+      let ok = false;
+      try { await navigator.clipboard.writeText(code.value); ok = true; } catch (e) { try { ok = document.execCommand('copy'); } catch (e2) { ok = false; } }
+      if (ok) { cp.textContent = t('copied'); setTimeout(() => { cp.textContent = t('copy'); }, 1500); }
+    }}}, t('copy'));
+    const dl = h('button', {disabled: !n, on: {click: async () => {
+      const blob = new Blob([await makeCode() + '\n'], {type: 'text/plain'});
+      const a = h('a', {href: URL.createObjectURL(blob), download: 'hwcs-edits.txt'}); document.body.append(a); a.click(); a.remove();
+    }}}, t('download'));
+    B.append(h('div', {class: 'row'}, mk, cp, dl, n ? h('button', {on: {click: () => { pending.pop(); refresh(); }}}, t('undoLast')) : null), code, h('div', {class: 'hint'}, t('codeHint')));
+  }
+  try { sessionStorage.setItem('hwcs-pending', JSON.stringify({base: D.base, made: D.made, pending, removed, sizeReq})); } catch (e) { /* private mode */ }
+}
+
+// ------------------------------------------------------------------ chrome
+function labels() {
+  document.documentElement.lang = L;
+  $('#title').textContent = D.title + ' · ' + D.made;
+  $('#mode').textContent = live ? t('live') : t('offline');
+  $('#mode').className = 'mode' + (live ? ' live' : '');
+  document.querySelectorAll('[data-t]').forEach(b => { b.textContent = t(b.dataset.t); });
+  $('#lang').textContent = L === 'zh' ? 'EN' : '中文';
+}
+$('#nums').onclick = () => { document.body.classList.toggle('nums'); $('#nums').classList.toggle('on'); };
+$('#zin').onclick = () => { zoom = (zoom || fitZoom()) * 1.25; applyZoom(); };
+$('#zout').onclick = () => { zoom = (zoom || fitZoom()) / 1.25; applyZoom(); };
+$('#zfit').onclick = () => { zoom = null; applyZoom(); };
+$('#lang').onclick = () => { L = L === 'zh' ? 'en' : 'zh'; localStorage.setItem('hwcs-lang', L); labels(); buildPages(); refresh(); };
+addEventListener('resize', () => { if (!zoom) applyZoom(); });
+addEventListener('keydown', ev => {
+  if (ev.target.matches('input, textarea')) return;
+  if (ev.key === 'Escape') { sel = []; refresh(); }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key === 'z' && pending.length) { pending.pop(); refresh(); ev.preventDefault(); }
+});
+try {
+  const s = JSON.parse(sessionStorage.getItem('hwcs-pending') || 'null');
+  if (s && s.base === D.base && s.made === D.made) { pending = s.pending || []; removed = (s.removed || []).map(o => D.edits.find(e => JSON.stringify(e) === JSON.stringify(o))).filter(Boolean); sizeReq = s.sizeReq || null; }
+} catch (e) { /* ignore */ }
+labels();
+buildPages();
+refresh();
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "name": "ultrapen",
+  "description": "UltraPen: turn typed documents (cheat sheets, homework, notes) into pages in your own handwriting",
+  "owner": {
+    "name": "CoryMao",
+    "url": "https://github.com/CoryMao"
+  },
+  "plugins": [
+    {
+      "name": "ultrapen",
+      "displayName": "UltraPen",
+      "source": "./",
+      "description": "Turn a LaTeX/PDF cheat sheet, homework or notes into pages in your own handwriting: a template made for your document, your glyphs and writing habits, auto-fit, automatic checks, lossless PDF.",
+      "version": "1.0.0",
+      "author": { "name": "CoryMao" },
+      "homepage": "https://github.com/CoryMao/UltraPen-skill",
+      "repository": "https://github.com/CoryMao/UltraPen-skill",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "keywords": ["handwriting", "cheat-sheet", "homework", "notes", "latex", "pdf", "agent-skill"],
+      "category": "productivity",
+      "skills": ["./ultrapen"]
+    }
+  ]
+}

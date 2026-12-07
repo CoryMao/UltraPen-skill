@@ -1,0 +1,790 @@
+#!/usr/bin/env python3
+"""LaTeX cheat sheet -> content markup (references/markup.md) + a suggested render config.
+
+  python3 tex_to_markup.py sheet.tex --out content.md [--config-out config.json] [--figures-out figures/]
+
+Handles: \\input, comments, \\newcommand/\\def/\\DeclareMathOperator expansion, sections, itemize/enumerate/
+description, inline + display math (equation/align/gather/...), \\textbf/\\emph/\\texttt/\\textcolor/{\\color ..},
+\\includegraphics (PDF figures rendered to PNG), \\columnbreak, tabular (as rows), colours (\\definecolor),
+paper/orientation/multicols hints.  Anything unknown is kept as text and listed - always skim the result.
+"""
+import argparse, json, os, re, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WARN = {}
+
+
+def warn(k):
+    WARN[k] = WARN.get(k, 0) + 1
+
+
+# --------------------------------------------------------------------------- low-level helpers
+def strip_comments(s):
+    out = []
+    for line in s.split('\n'):
+        i = 0
+        while True:
+            j = line.find('%', i)
+            if j == -1:
+                out.append(line)
+                break
+            k = j - 1
+            nb = 0
+            while k >= 0 and line[k] == '\\':
+                nb += 1
+                k -= 1
+            if nb % 2 == 0:
+                out.append(line[:j] + ('' if line[:j].strip() else '\x00'))
+                break
+            i = j + 1
+    return '\n'.join(l for l in out if l != '\x00')
+
+
+def read_group(s, i):
+    """s[i] == '{' -> (content, index after the closing brace)"""
+    assert s[i] == '{'
+    depth = 0
+    j = i
+    while j < len(s):
+        c = s[j]
+        if c == '\\':
+            j += 2
+            continue
+        if c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0:
+                return s[i + 1:j], j + 1
+        j += 1
+    return s[i + 1:], len(s)
+
+
+def read_opt(s, i):
+    """optional [..] at s[i] (after whitespace) -> (content or None, new index)"""
+    j = i
+    while j < len(s) and s[j] in ' \t\n':
+        j += 1
+    if j < len(s) and s[j] == '[':
+        depth = 0
+        k = j
+        while k < len(s):
+            if s[k] == '{':
+                depth += 1
+            elif s[k] == '}':
+                depth -= 1
+            elif s[k] == ']' and depth == 0:
+                return s[j + 1:k], k + 1
+            k += 1
+    return None, i
+
+
+def read_arg(s, i):
+    """mandatory argument: {group} or a single token"""
+    j = i
+    while j < len(s) and s[j] in ' \t\n':
+        j += 1
+    if j >= len(s):
+        return '', j
+    if s[j] == '{':
+        return read_group(s, j)
+    if s[j] == '\\':
+        m = re.match(r'\\([a-zA-Z]+|.)', s[j:])
+        return m.group(0), j + len(m.group(0))
+    return s[j], j + 1
+
+
+def find_env_end(s, i, env):
+    """index of the matching \\end{env} starting the search at i, handles nesting"""
+    depth = 1
+    pat = re.compile(r'\\(begin|end)\{' + re.escape(env) + r'\}')
+    for m in pat.finditer(s, i):
+        depth += 1 if m.group(1) == 'begin' else -1
+        if depth == 0:
+            return m.start(), m.end()
+    return len(s), len(s)
+
+
+# --------------------------------------------------------------------------- macros
+def collect_macros(s):
+    macros = {}
+    i = 0
+    pat = re.compile(r'\\(newcommand|renewcommand|providecommand|DeclareMathOperator|def)(?![a-zA-Z])\*?')
+    while True:
+        m = pat.search(s, i)
+        if not m:
+            break
+        kind = m.group(1)
+        star = s[m.start():m.end()].endswith('*')
+        j = m.end()
+        try:
+            if kind == 'def':
+                mm = re.match(r'\s*\\([a-zA-Z]+)((?:#\d)*)\s*', s[j:])
+                if not mm:
+                    i = j
+                    continue
+                name = mm.group(1)
+                nargs = len(re.findall(r'#\d', mm.group(2)))
+                j += mm.end()
+                if j < len(s) and s[j] == '{':
+                    body, j = read_group(s, j)
+                    macros[name] = (nargs, None, body)
+            else:
+                while s[j] in ' \t\n':
+                    j += 1
+                if s[j] == '{':
+                    nm, j = read_group(s, j)
+                else:
+                    mm = re.match(r'\\[a-zA-Z]+', s[j:])
+                    nm = mm.group(0)
+                    j += len(nm)
+                name = nm.strip().lstrip('\\')
+                if kind == 'DeclareMathOperator':
+                    body, j = read_arg(s, j)
+                    macros[name] = (0, None, '\\operatorname' + ('*' if star else '') + '{' + body + '}')
+                else:
+                    nargs, j2 = read_opt(s, j)
+                    nargs = int(nargs) if nargs else 0
+                    j = j2
+                    default, j = read_opt(s, j)
+                    body, j = read_arg(s, j)
+                    if kind == 'providecommand' and name in macros:
+                        pass
+                    else:
+                        macros[name] = (nargs, default, body)
+        except (IndexError, AttributeError, AssertionError):
+            pass
+        i = max(j, m.end())
+    return macros
+
+
+def expand_macros(s, macros, rounds=8):
+    if not macros:
+        return s
+    names = sorted(macros, key=len, reverse=True)
+    pat = re.compile(r'\\(' + '|'.join(re.escape(n) for n in names) + r')(?![a-zA-Z])')
+    for _ in range(rounds):
+        out = []
+        i = 0
+        changed = False
+        for m in pat.finditer(s):
+            if m.start() < i:
+                continue
+            name = m.group(1)
+            nargs, default, body = macros[name]
+            j = m.end()
+            args = []
+            if nargs:
+                if default is not None:
+                    opt, j = read_opt(s, j)
+                    args.append(opt if opt is not None else default)
+                while len(args) < nargs:
+                    a, j = read_arg(s, j)
+                    args.append(a)
+            rep = body
+            for k, a in enumerate(args):
+                rep = rep.replace('#' + str(k + 1), a)
+            out.append(s[i:m.start()])
+            out.append(rep + (' ' if nargs == 0 and j < len(s) and s[j:j + 1].isalpha() else ''))
+            i = j
+            changed = True
+        out.append(s[i:])
+        s = ''.join(out)
+        if not changed:
+            break
+    return s
+
+
+def strip_definitions(s):
+    """remove \\newcommand / \\def ... definitions from the body (already collected)"""
+    out = []
+    i = 0
+    pat = re.compile(r'\\(newcommand|renewcommand|providecommand|DeclareMathOperator|def|definecolor|colorlet|'
+                     r'setlength|newlength|setcounter|usepackage|pagestyle|thispagestyle|geometry|hypersetup)(?![a-zA-Z])\*?')
+    while True:
+        m = pat.search(s, i)
+        if not m:
+            out.append(s[i:])
+            break
+        out.append(s[i:m.start()])
+        j = m.end()
+        kind = m.group(1)
+        if kind == 'def':
+            mm = re.match(r'\s*\\[a-zA-Z]+(?:#\d)*\s*', s[j:])
+            j += mm.end() if mm else 0
+            if j < len(s) and s[j] == '{':
+                _, j = read_group(s, j)
+        else:
+            nmand = {'newcommand': 2, 'renewcommand': 2, 'providecommand': 2, 'DeclareMathOperator': 2,
+                     'definecolor': 3, 'colorlet': 2, 'setlength': 2, 'newlength': 1, 'setcounter': 2,
+                     'usepackage': 1, 'pagestyle': 1, 'thispagestyle': 1, 'geometry': 1, 'hypersetup': 1}[kind]
+            got = 0
+            while got < nmand and j < len(s):
+                while j < len(s) and s[j] in ' \t\n':
+                    j += 1
+                if j < len(s) and s[j] == '[':
+                    _, j = read_opt(s, j)
+                    continue
+                _, j = read_arg(s, j)
+                got += 1
+        i = j
+    return ''.join(out)
+
+
+# --------------------------------------------------------------------------- colours & config hints
+def collect_colors(s):
+    pal = {}
+    for m in re.finditer(r'\\definecolor\{([^}]*)\}\{([^}]*)\}\{([^}]*)\}', s):
+        name, model, spec = m.group(1), m.group(2).strip(), m.group(3).strip()
+        try:
+            if model == 'HTML':
+                pal[name] = '#' + spec.upper()
+            elif model == 'RGB':
+                r, g, b = [int(float(v)) for v in spec.split(',')]
+                pal[name] = f'#{r:02X}{g:02X}{b:02X}'
+            elif model == 'rgb':
+                r, g, b = [float(v) for v in spec.split(',')]
+                pal[name] = f'#{int(r * 255):02X}{int(g * 255):02X}{int(b * 255):02X}'
+            elif model == 'gray':
+                v = int(float(spec) * 255)
+                pal[name] = f'#{v:02X}{v:02X}{v:02X}'
+            elif model == 'cmyk':
+                c, mm, y, k = [float(v) for v in spec.split(',')]
+                pal[name] = '#%02X%02X%02X' % tuple(int(255 * (1 - x) * (1 - k)) for x in (c, mm, y))
+        except ValueError:
+            pass
+    for m in re.finditer(r'\\colorlet\{([^}]*)\}\{([^}!]*)', s):
+        if m.group(2) in pal:
+            pal[m.group(1)] = pal[m.group(2)]
+    return pal
+
+
+def config_hints(pre, body, pal):
+    cfg = {}
+    allsrc = pre + body
+    if re.search(r'letterpaper', allsrc):
+        cfg['paper'] = 'Letter'
+    elif re.search(r'a4paper', allsrc):
+        cfg['paper'] = 'A4'
+    cfg['orientation'] = 'landscape' if re.search(r'landscape', allsrc) else 'portrait'
+    m = re.search(r'\\begin\{multicols\*?\}\{(\d+)\}', body)
+    if m:
+        cfg['columns'] = int(m.group(1))
+    colors = {}
+    for lvl, key in (('section', 'section'), ('subsection', 'subsection')):
+        m = re.search(r'\\titleformat\{\\' + lvl + r'\}.*?\\color\{([^}]*)\}', allsrc, re.S) or \
+            re.search(r'\\' + lvl + r'font\{[^}]*\\color\{([^}]*)\}', allsrc)
+        if m:
+            c = m.group(1)
+            colors[key] = pal.get(c, c if c.startswith('#') else c)
+    if colors:
+        cfg['colors'] = colors
+    if pal:
+        cfg['palette'] = pal
+    m = re.search(r'\\title\{([^}]*)\}', allsrc)
+    if m:
+        cfg['header'] = {'text': re.sub(r'\\[a-zA-Z]+', '', m.group(1)).strip(), 'page_numbers': True}
+    return cfg
+
+
+# --------------------------------------------------------------------------- body conversion
+TEXT_DROP0 = {'noindent', 'centering', 'raggedright', 'raggedleft', 'small', 'footnotesize', 'scriptsize', 'tiny',
+              'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge', 'itshape', 'upshape', 'rmfamily',
+              'sffamily', 'ttfamily', 'normalfont', 'vfill', 'hfill', 'medskip', 'smallskip', 'bigskip',
+              'clearpage', 'newpage', 'pagebreak', 'maketitle', 'tableofcontents', 'protect', 'relax',
+              'hline', 'toprule', 'midrule', 'bottomrule', 'linewidth', 'columnwidth', 'textwidth', 'par',
+              'selectfont', 'nopagebreak', 'allowbreak', 'centerline', 'leavevmode', 'indent', 'strut', 'quad',
+              'qquad', 'mdseries', 'bfseries_', 'onecolumn', 'twocolumn'}
+TEXT_DROP1 = {'vspace', 'hspace', 'label', 'cite', 'setcounter', 'addtolength', 'fontsize', 'linespread',
+              'pagenumbering', 'enlargethispage', 'phantom', 'vphantom', 'hphantom', 'rule', 'cline', 'cmidrule',
+              'addvspace', 'thispagestyle', 'pagestyle', 'columnseprule', 'setstretch'}
+TEXT_PASS1 = {'textit', 'emph', 'textsl', 'underline', 'textsc', 'textup', 'textrm', 'textsf', 'mbox', 'text',
+              'textnormal', 'uline', 'hbox', 'fbox', 'framebox', 'makebox', 'centerline', 'textmd', 'ensuremath_'}
+SYMBOL_TEXT = {'&': '&', '%': '%', '#': '#', '_': '_', '{': '{', '}': '}', ' ': ' ', ',': ' ', ';': ' ', ':': ' ',
+               '!': '', '-': '', '/': '', '\\': None, '$': '\\$'}
+WORD_TEXT = {'ldots': '...', 'dots': '...', 'textellipsis': '...', 'LaTeX': 'LaTeX', 'TeX': 'TeX',
+             'textbullet': '•', 'textendash': '-', 'textemdash': '-', 'textbackslash': '\\\\', 'textasciitilde': '~',
+             'textasciicircum': '^', 'textless': '<', 'textgreater': '>', 'textbar': '|', 'S': '§', 'checkmark': '✓',
+             'copyright': '(c)', 'degree': '°', 'textdegree': '°', 'times': '×', 'ss': 'ss', 'quad': '  ',
+             'qquad': '    ', 'enspace': ' ', 'thinspace': ' ', 'today': '', 'item': None}
+DISPLAY_ENVS = {'equation', 'equation*', 'align', 'align*', 'gather', 'gather*', 'multline', 'multline*',
+                'displaymath', 'eqnarray', 'eqnarray*', 'flalign', 'flalign*', 'alignat', 'alignat*', 'math'}
+LIST_ENVS = {'itemize': '*', 'enumerate': '1', 'description': 'd', 'compactitem': '*', 'compactenum': '1',
+             'tightitemize': '*', 'tightlist': '*', 'inparaenum': '1'}
+VERB_ENVS = {'verbatim', 'lstlisting', 'minted', 'Verbatim', 'alltt'}
+
+
+def split_top(s, sep):
+    """split on sep at brace depth 0 and outside nested \\begin..\\end"""
+    parts, depth, env, i, last = [], 0, 0, 0, 0
+    while i < len(s):
+        if s.startswith('\\begin{', i):
+            env += 1
+        elif s.startswith('\\end{', i):
+            env -= 1
+        c = s[i]
+        if c == '\\' and s.startswith(sep, i) and depth == 0 and env == 0:
+            parts.append(s[last:i])
+            i += len(sep)
+            last = i
+            continue
+        if c == '\\':
+            i += 2
+            continue
+        if c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+        elif c == sep and depth == 0 and env == 0 and sep == '&':
+            parts.append(s[last:i])
+            last = i + 1
+        i += 1
+    parts.append(s[last:])
+    return parts
+
+
+def clean_math(m):
+    m = re.sub(r'\\(label|tag)\{[^}]*\}', '', m)
+    m = re.sub(r'\\(nonumber|notag|displaystyle|textstyle)\b', '', m)
+    return ' '.join(m.split())
+
+
+def display_lines(m):
+    rows = [r for r in split_top(m, '\\\\')]
+    out = []
+    for r in rows:
+        r = re.sub(r'^\s*\[[^\]]*\]', '', r)          # \\[2pt]
+        cells = split_top(r, '&')
+        line = clean_math(' '.join(cells))
+        if line:
+            out.append(line)
+    return out
+
+
+class Converter:
+    def __init__(self, figdir_out=None, srcdir='.'):
+        self.lines = []
+        self.para = ''
+        self.counters = [0, 0, 0]
+        self.figdir_out = figdir_out
+        self.srcdir = srcdir
+        self.figures = []
+
+    def flush(self, hard=False):
+        t = ' '.join(self.para.split())
+        if t:
+            self.lines.append(t + (' \\\\' if hard else ''))
+        self.para = ''
+
+    def block(self, line):
+        self.flush()
+        self.lines.append(line)
+
+    def gap(self):
+        self.flush()
+        if self.lines and self.lines[-1] != '':
+            self.lines.append('')
+
+    # inline conversion of a fragment (returns markup text; never emits blocks)
+    def inline(self, s):
+        sub = Converter(self.figdir_out, self.srcdir)
+        sub.run(s, inline=True)
+        sub.flush()
+        return ' '.join(x for x in sub.lines if x)
+
+    def figure(self, opts, path):
+        frac = 0.8
+        if opts:
+            m = re.search(r'width\s*=\s*([\d.]*)\s*\\(linewidth|columnwidth|textwidth|hsize)', opts)
+            if m:
+                frac = float(m.group(1) or 1)
+            else:
+                m = re.search(r'scale\s*=\s*([\d.]+)', opts)
+                if m:
+                    frac = min(1.0, float(m.group(1)))
+        name = path.strip()
+        cand = [name] + [name + e for e in ('.png', '.jpg', '.jpeg', '.pdf', '.eps')]
+        found = next((c for c in cand if os.path.exists(os.path.join(self.srcdir, c))), None)
+        if found and found.lower().endswith(('.pdf', '.eps')) and self.figdir_out:
+            try:
+                import pymupdf as fitz
+                doc = fitz.open(os.path.join(self.srcdir, found))
+                pix = doc[0].get_pixmap(dpi=300, alpha=False)
+                png = os.path.splitext(os.path.basename(found))[0] + '.png'
+                os.makedirs(self.figdir_out, exist_ok=True)
+                pix.save(os.path.join(self.figdir_out, png))
+                found = png
+            except Exception as e:
+                warn(f'could not render figure {found}: {e}')
+        elif found and self.figdir_out:
+            import shutil
+            os.makedirs(self.figdir_out, exist_ok=True)
+            dst = os.path.join(self.figdir_out, os.path.basename(found))
+            if os.path.abspath(dst) != os.path.abspath(os.path.join(self.srcdir, found)):
+                shutil.copy(os.path.join(self.srcdir, found), dst)
+            found = os.path.basename(found)
+        if not found:
+            warn(f'figure not found: {name} (put it in the figures folder)')
+            found = os.path.basename(name) + ('' if os.path.splitext(name)[1] else '.png')
+        self.figures.append(found)
+        self.block(f'[fig {found} {frac:g}]')
+
+    def run(self, s, inline=False, list_kind=None):
+        i = 0
+        n = len(s)
+        enum_no = 0
+        while i < n:
+            c = s[i]
+            if c == '\n':
+                # blank line = paragraph break
+                j = i + 1
+                while j < n and s[j] in ' \t':
+                    j += 1
+                if j < n and s[j] == '\n' and not inline:
+                    self.gap()
+                    while j < n and s[j] in ' \t\n':
+                        j += 1
+                    i = j
+                    continue
+                self.para += ' '
+                i += 1
+                continue
+            if c == '$':
+                if s.startswith('$$', i):
+                    k = s.find('$$', i + 2)
+                    k = n if k == -1 else k
+                    self.display(s[i + 2:k], inline)
+                    i = k + 2
+                    continue
+                k = i + 1
+                while k < n and not (s[k] == '$' and s[k - 1] != '\\'):
+                    k += 1
+                self.para += '$' + clean_math(s[i + 1:k]) + '$'
+                i = k + 1
+                continue
+            if c == '~':
+                self.para += ' '
+                i += 1
+                continue
+            if c in '{}':
+                if c == '{':
+                    body, j = read_group(s, i)
+                    m = re.match(r'\s*\\(color)\{([^}]*)\}', body)
+                    mb = re.match(r'\s*\\(bfseries|bf)\b', body)
+                    if m:
+                        self.para += f'[[{m.group(2)}|' + self.inline(body[m.end():]) + ']]'
+                    elif mb:
+                        self.para += '**' + self.inline(body[mb.end():]) + '**'
+                    else:
+                        self.run(body, inline=inline)
+                    i = j
+                    continue
+                i += 1
+                continue
+            if c == '`' or c == "'":
+                if s.startswith("``", i) or s.startswith("''", i):
+                    self.para += '"'
+                    i += 2
+                    continue
+                self.para += "'"
+                i += 1
+                continue
+            if c == '-' and s.startswith('--', i):
+                self.para += '-'
+                i += 3 if s.startswith('---', i) else 2
+                continue
+            if c == '*':
+                self.para += '\\*'
+                i += 1
+                continue
+            if c == '&':
+                self.para += ' | '
+                i += 1
+                continue
+            if c != '\\':
+                self.para += c
+                i += 1
+                continue
+            # ---- control sequences
+            if s.startswith('\\\\', i):
+                j = i + 2
+                if j < n and s[j] == '*':
+                    j += 1
+                _, j = read_opt(s, j)
+                if inline:
+                    self.para += ' '
+                else:
+                    self.flush(hard=True)
+                i = j
+                continue
+            if s.startswith('\\[', i):
+                k = s.find('\\]', i + 2)
+                k = n if k == -1 else k
+                self.display(s[i + 2:k], inline)
+                i = k + 2
+                continue
+            if s.startswith('\\(', i):
+                k = s.find('\\)', i + 2)
+                k = n if k == -1 else k
+                self.para += '$' + clean_math(s[i + 2:k]) + '$'
+                i = k + 2
+                continue
+            m = re.match(r'\\([a-zA-Z]+)(\*?)', s[i:])
+            if not m:
+                sym = s[i + 1] if i + 1 < n else ''
+                rep = SYMBOL_TEXT.get(sym, sym)
+                self.para += rep or ''
+                i += 2
+                continue
+            name, star = m.group(1), m.group(2)
+            j = i + m.end()
+            if name == 'begin':
+                env, j = read_arg(s, j)
+                e0, e1 = find_env_end(s, j, env)
+                body = s[j:e0]
+                self.env(env, body, inline)
+                i = e1
+                continue
+            if name == 'end':
+                _, j = read_arg(s, j)
+                i = j
+                continue
+            if name in ('section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph', 'section_'):
+                _, j = read_opt(s, j)
+                title, j = read_arg(s, j)
+                t = self.inline(title)
+                lvl = {'section': 0, 'subsection': 1}.get(name, 2)
+                if lvl < 2 and not star:
+                    self.counters[lvl] += 1
+                    for k in range(lvl + 1, 3):
+                        self.counters[k] = 0
+                    if lvl == 0:
+                        t = f'{self.counters[0]} {t}'
+                self.block({0: '== ', 1: '-- ', 2: '** '}[lvl] + t.replace('**', ''))
+                i = j
+                continue
+            if name == 'item':
+                lab, j = read_opt(s, j)
+                self.flush()
+                enum_no += 1
+                if list_kind == '1':
+                    self.para = f'{enum_no}. '
+                else:
+                    self.para = '* '
+                if lab is not None:
+                    self.para += '**' + self.inline(lab) + '** '
+                i = j
+                continue
+            if name in ('textbf', 'mathbf_'):
+                body, j = read_arg(s, j)
+                self.para += '**' + self.inline(body) + '**'
+                i = j
+                continue
+            if name in ('texttt', 'path', 'url'):
+                body, j = read_arg(s, j)
+                self.para += '`' + body.replace('\\_', '_').replace('\\', '') + '`'
+                i = j
+                continue
+            if name == 'verb':
+                d = s[j]
+                k = s.find(d, j + 1)
+                self.para += '`' + s[j + 1:k] + '`'
+                i = k + 1
+                continue
+            if name == 'textcolor':
+                col, j = read_arg(s, j)
+                body, j = read_arg(s, j)
+                self.para += f'[[{col.strip()}|' + self.inline(body) + ']]'
+                i = j
+                continue
+            if name == 'colorbox' or name == 'fcolorbox':
+                _, j = read_arg(s, j)
+                if name == 'fcolorbox':
+                    _, j = read_arg(s, j)
+                body, j = read_arg(s, j)
+                self.para += self.inline(body)
+                i = j
+                continue
+            if name == 'color':
+                _, j = read_arg(s, j)
+                warn('\\color outside a {group} ignored')
+                i = j
+                continue
+            if name == 'includegraphics':
+                opts, j = read_opt(s, j)
+                path, j = read_arg(s, j)
+                self.figure(opts, path)
+                i = j
+                continue
+            if name in ('caption', 'footnote'):
+                body, j = read_arg(s, j)
+                self.para += (' (' + self.inline(body) + ')') if name == 'footnote' else self.inline(body)
+                i = j
+                continue
+            if name in ('columnbreak', 'newcolumn', 'vfill_'):
+                self.block('[colbreak]')
+                i = j
+                continue
+            if name in ('input', 'include'):
+                _, j = read_arg(s, j)
+                i = j
+                continue
+            if name in ('bfseries', 'bf'):
+                i = j
+                continue
+            if name in TEXT_PASS1:
+                body, j = read_arg(s, j)
+                self.para += self.inline(body)
+                i = j
+                continue
+            if name in TEXT_DROP1:
+                _, j = read_opt(s, j)
+                _, j = read_arg(s, j)
+                if name == 'vspace' and not inline:
+                    self.gap()
+                i = j
+                continue
+            if name in TEXT_DROP0:
+                if name == 'par' and not inline:
+                    self.gap()
+                i = j
+                continue
+            if name in WORD_TEXT and WORD_TEXT[name] is not None:
+                self.para += WORD_TEXT[name]
+                i = j
+                if j < n and s[j] == '{' and s[j + 1:j + 2] == '}':
+                    i = j + 2
+                continue
+            if name in ('newline', 'linebreak', 'break'):
+                self.flush(hard=True) if not inline else None
+                i = j
+                continue
+            # unknown: keep the arguments' text
+            warn('\\' + name)
+            k = j
+            while k < n and s[k] == '{':
+                body, k = read_group(s, k)
+                self.para += self.inline(body)
+            i = k
+        if not inline:
+            self.flush()
+
+    def display(self, m, inline):
+        if inline:
+            self.para += '$' + clean_math(m) + '$'
+            return
+        self.flush()
+        for ln in display_lines(m):
+            self.lines.append('$$ ' + ln)
+
+    def env(self, env, body, inline):
+        if env in DISPLAY_ENVS:
+            if env.startswith('alignat'):
+                _, k = read_arg(body, 0)
+                body = body[k:]
+            self.display(body, inline)
+        elif env in LIST_ENVS:
+            self.flush()
+            body2 = re.sub(r'^\s*\[[^\]]*\]', '', body)      # enumitem options
+            self.run(body2, inline=False, list_kind=LIST_ENVS[env])
+            self.flush()
+        elif env in VERB_ENVS:
+            self.flush()
+            for ln in body.strip('\n').split('\n'):
+                if ln.strip():
+                    self.lines.append('`' + ln.replace('`', "'") + '`')
+        elif env in ('tabular', 'tabular*', 'tabularx', 'array', 'longtable', 'tabu'):
+            k = 0
+            if env in ('tabular*', 'tabularx'):
+                _, k = read_arg(body, k)
+            _, k = read_opt(body, k)
+            _, k = read_arg(body, k)
+            self.flush()
+            warn('table converted to one line per row - check layout')
+            for row in split_top(body[k:], '\\\\'):
+                row = re.sub(r'\\(hline|toprule|midrule|bottomrule|cline\{[^}]*\}|cmidrule(\([^)]*\))?\{[^}]*\})', '', row)
+                cells = [self.inline(c) for c in split_top(row, '&')]
+                cells = [c for c in cells if c.strip()]
+                if cells:
+                    self.lines.append(' · '.join(cells) + ' \\\\')
+        elif env in ('multicols', 'multicols*'):
+            _, k = read_arg(body, 0)
+            _, k2 = read_opt(body, k)
+            self.run(body[k2:], inline=inline)
+        elif env in ('minipage',):
+            _, k = read_opt(body, 0)
+            _, k = read_arg(body, k)
+            self.run(body[k:], inline=inline)
+        elif env in ('figure', 'figure*', 'center', 'flushleft', 'flushright', 'quote', 'quotation', 'small',
+                     'footnotesize', 'scriptsize', 'tiny', 'document', 'abstract', 'samepage', 'wrapfigure',
+                     'tcolorbox', 'mdframed', 'framed', 'adjustbox', 'spacing', 'singlespace', 'landscape',
+                     'theorem', 'definition', 'lemma', 'proof', 'remark', 'example', 'note', 'block'):
+            k = 0
+            if env == 'wrapfigure':
+                _, k = read_opt(body, k)
+                _, k = read_arg(body, k)
+                _, k = read_arg(body, k)
+            _, k = read_opt(body, k)
+            self.run(body[k:], inline=inline)
+        else:
+            warn('environment ' + env)
+            self.run(body, inline=inline)
+
+
+def convert(path, figdir_out=None):
+    src = open(path, encoding='utf-8', errors='replace').read()
+    srcdir = os.path.dirname(os.path.abspath(path))
+
+    def inline_inputs(s, depth=0):
+        def rep(m):
+            p = m.group(2).strip()
+            for cand in (p, p + '.tex'):
+                fp = os.path.join(srcdir, cand)
+                if os.path.exists(fp) and depth < 5:
+                    return inline_inputs(open(fp, encoding='utf-8', errors='replace').read(), depth + 1)
+            warn(f'input file not found: {p}')
+            return ''
+        return re.sub(r'\\(input|include)\{([^}]*)\}', rep, s)
+    src = strip_comments(inline_inputs(src))
+    if '\\begin{document}' in src:
+        pre, body = src.split('\\begin{document}', 1)
+        body = body.split('\\end{document}', 1)[0]
+    else:
+        pre, body = '', src
+    macros = collect_macros(pre + body)
+    pal = collect_colors(pre + body)
+    cfg = config_hints(pre, body, pal)
+    body = strip_definitions(body)
+    body = expand_macros(body, macros)
+    conv = Converter(figdir_out, srcdir)
+    conv.run(body)
+    out = []
+    for ln in conv.lines:
+        if ln == '' and (not out or out[-1] == ''):
+            continue
+        out.append(ln)
+    return '\n'.join(out).strip() + '\n', cfg, conv.figures
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('tex')
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--config-out')
+    ap.add_argument('--figures-out', help='copy/render figures here (default: figures/ next to --out)')
+    a = ap.parse_args()
+    figdir = a.figures_out or os.path.join(os.path.dirname(os.path.abspath(a.out)), 'figures')
+    md, cfg, figs = convert(a.tex, figdir)
+    open(a.out, 'w', encoding='utf-8').write(md)
+    print(f'wrote {a.out} ({len(md.splitlines())} lines, {len(figs)} figures)')
+    if a.config_out:
+        json.dump(cfg, open(a.config_out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        print('config hints ->', a.config_out, json.dumps(cfg, ensure_ascii=False)[:300])
+    if WARN:
+        print('CHECK these (unknown commands/environments kept as text):')
+        for k, v in sorted(WARN.items(), key=lambda kv: -kv[1])[:40]:
+            print(f'  {k}  x{v}')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,130 @@
+# Content markup and render config
+
+## Markup (`content.md`)
+
+One block per line. Consecutive plain lines join into one paragraph (like Markdown).
+
+| Line starts with | Meaning |
+|---|---|
+| `== 1 Title` | section heading (bigger, `colors.section`, rule underneath) |
+| `-- Title` | subsection heading (`colors.subsection`) |
+| `** Title` | small bold run-in heading (`colors.bhead`) |
+| `* text` or `- text` | bullet item (one line per item) |
+| `1. text`, `a) text` | numbered item |
+| `$$ latex` | display formula, centred |
+| `$$> latex` | continuation line of the display above, right-aligned (use after a long first line) |
+| `$$< latex` | display line, left-aligned |
+| `[fig name.png 0.7]` | figure at 70% of the column width; options `trim=0` (keep margins), `crop=x0,y0,x1,y1` (pixels) |
+| `[colbreak]` | start a new column |
+| `[space 0.8]` | vertical space (in x-heights) |
+| `%% ...` | comment (ignored) |
+| blank line | paragraph break with a small gap |
+| `text \\` (at end) | hard line break: ends the paragraph without a gap (table rows, forced breaks) |
+
+Inline: `**bold**`, `$x^2$` math, `` `code` ``, `[[#d01c1c|coloured text]]` (or `[[name|..]]` from
+`palette`/`colors`). Escapes: `\$ \* \` \[ \] \\`.
+
+### Math (LaTeX subset, rendered in the user's handwriting)
+
+Supported:
+- **Scripts and primes:** `^ _ '`
+- **Structures:** `\frac \dfrac \tfrac \binom \sqrt[n]{}`
+- **Accents:** `\hat \bar \overline \tilde \vec \dot \ddot \underline`
+- **Delimiters:** `\left..\right` (any delimiter, incl. `.` `\|` `\{` `\langle`), `\big \Big \bigg \Bigg` (`l`/`r`/`m` variants), `\middle`
+- **Big operators:** `\sum \prod \int \bigcup \bigcap`, with limits in displays
+- **Operator names:** `\max \min \argmax \argmin \lim \sup \inf \log \exp \Pr \sin`… and `\operatorname{}` / `\operatorname*{}`
+- **Text and fonts:** `\text \mathrm \mathbf \boldsymbol \mathbb{R}` (→ ℝ) `\mathcal`
+- **Colour:** `\textcolor{c}{..}` and `\color{c}`
+- **Environments:** `cases`, `pmatrix bmatrix vmatrix matrix array`, `aligned gathered split`
+- **Stacking:** `\overset \underset \stackrel \substack`
+- **Spacing:** `\, \; \quad \qquad \!`
+- **Symbols:** all Greek letters, and ~120 symbols — `\le \ge \ne \approx \equiv \sim \propto \to \leftarrow \Rightarrow \iff \mapsto \in \notin \subset \subseteq \cup \cap \emptyset \forall \exists \neg \wedge \vee \perp \times \div \cdot \pm \infty \partial \nabla \ell \succ \prec \oplus \otimes \circ \langle \rangle \lfloor \rfloor \lceil \rceil \dots \cdots \mid \|`…
+
+Unknown commands render their argument and are listed in `report.json` → `unknown_cmd`.
+
+Tips:
+- **Display width.** A display wider than the column is squeezed, and `report.json` lists it. Instead, split it over `$$` / `$$>` lines, or write `\Big[ ... \Big]` rather than `\left[ ... \right.` across lines.
+- **Delimiters.** Keep `\left`/`\right` pairs on the same line.
+- **Inline math.** Inline math breaks only after relations and binary operators.
+
+## Render config (`config.json`)
+
+All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_to_markup.py --config-out` pre-fill them from the original.
+
+```json
+{
+  "paper": "A4",                 // "A4" | "Letter" | "A3" | "Legal" | [width_mm, height_mm]
+  "orientation": "landscape",    // or "portrait"
+  "pages": 2,                    // target page count (2 = both sides of one sheet)
+  "columns": 4,
+  "margins_mm": {"left": 6, "right": 6, "top": 5, "bottom": 5},
+  "gutter_mm": 5,
+  "header": {"text": "Math & Stats Cheat Sheet", "page_numbers": true, "size": 1.3, "number_size": 1.2},
+  "column_rules": true,          // thin hand-drawn lines between columns
+  "fill_max": 0.93,              // the last column may be at most this full
+  "xh_range_mm": [0.6, 3.0],     // handwriting x-height search range
+  "search_steps": 14,
+  "colors": {"body": "#000000", "section": "#493878", "subsection": "#493878", "bhead": "#000000",
+             "rule": "#000000", "header": "#000000"},
+  "palette": {"accent": "#d01c1c"},            // names usable in [[accent|text]] and \textcolor{accent}
+  "sizes": {"section": 1.32, "subsection": 1.1, "bhead": 1.0},
+  "leading": 2.78,               // line spacing in x-heights
+  "seed": 11, "render_seed": 99, // change to get a different random handwriting realisation
+  "hand": {}                     // override single handwriting habits (below), e.g. {"word_space": 0.9}
+}
+```
+
+### Handwriting habits (`LIB/style.json`, `"hand"`)
+
+`calibrate.py` measures the writer's habits from natural sentences and formulas and stores them in
+`LIB/style.json` (`params`; `evidence` says how many glyphs/lines each value rests on). `render_sheet.py`
+applies them automatically and prints `handwriting habits: calibrated`; `--uncalibrated` renders with the
+defaults for comparison. `"hand"` in `config.json` overrides single values on top of that. All values are in
+x-heights unless noted:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `word_space`, `letter_space` | 0.58, 0.09 | space between words / extra advance after each letter |
+| `width_scale`, `slant` | 1.0, 0.0 | horizontal glyph scale; extra shear (tan of angle, + leans right) |
+| `jit_size`, `jit_y`, `word_dy`, `word_size`, `line_tilt` | 0.045, 0.05, 0.05, 0.025, 0.004 | per-letter / per-word / per-line randomness (every draw clipped at 2 standard deviations) |
+| `drift_share`, `drift_len` | 0.5, 12 | share of the word-level wobble (`word_dy`) that is a smooth drift of the line off the rule; how many x-heights the drift takes to forget where it was |
+| `line_slide` | 0.14 | how far a drawn line (rules, fraction bars, overlines) slides up and down along its length, with the same `drift_len`; 0 = straight |
+| `letter_gap_lo`, `letter_gap_hi`, `word_gap_lo`, `word_gap_hi` | 0 | the writer's range of ink gaps between letters / words, around the median gap; gaps outside it are pulled in (0 = not measured: ±2 standard deviations of the engine's own gaps) |
+| `math_play` | 0.05 | relative noise on every use of a math layout value (raises, drops, script sizes, fraction gaps, operator spacing), so a formula never repeats exactly; 0 = off |
+| `script_scale`, `sub_factor`, `script_digit` | 0.74, 1.0, 0.84 | script size; subscripts relative to superscripts; digits in scripts |
+| `sup_min`, `sup_max`, `sub_drop`, `sub_drop_op` | 0.62, 1.0, 0.38, 0.55 | superscript raise (min / cap for short bases); subscript drop |
+| `rel_space`, `bin_space` | 0.42, 0.32 | space around `= ≤ →` … / around `+ − ×` … |
+| `paren_min`, `paren_drop` | 1.9, 0.38 | minimum `( )` height and how far it reaches below the baseline |
+| `bracket_min`, `bracket_drop` | 0, 0.38 | same for `[ ]` (0 = natural glyph height) |
+| `norm_top`, `norm_bot`, `norm_gap` | 1.6, 0.36, 0.3 | `‖` strokes: top, depth, distance |
+| `frac_scale`, `frac_gap`, `frac_over`, `axis` | 0.72, 0.16, 0.25, 0.55 | fraction size, gaps to the bar, bar overhang, bar height |
+| `bigop_display`, `limit_scale` | 2.1, 0.74 | ∑ ∏ height in displays; size of limits |
+| `limits`, `op_limits` | `"auto"` | limits of ∑ / of max, argmax…: `"auto"` (below in displays), `"below"`, `"side"` |
+
+Lines get extra room automatically when the measured wobble/tilt exceeds the defaults, so calibrated
+habits do not make lines collide. A writer's relaxed notes can be airier than a dense cheat sheet: if the
+calibrated spacing costs too much size, cap it with e.g. `"hand": {"word_space": 0.8}`.
+
+Readability: the default fit aims for maximum size. An x-height below about 1.0 mm (A4, 600 dpi) gets hard to read when printed. In that case, cut content or add pages/columns.
+
+## Glyph library (`lib/`)
+
+`index.json` lists every variant: `{"id","ch","file","base","ppu","src","w","on","note"[,"mw"]}`.
+- **base** — baseline row in the PNG, in px from the top.
+- **ppu** — pixels per x-height.
+- **w** — pick weight (0 means never picked).
+- **mw** — weight in math mode.
+- **src** — where the glyph came from:
+  - T: template
+  - F: free-form
+  - N: natural writing (cut automatically from calibration lines, shape-checked against T)
+  - O: font
+  - G: image-generated
+  - Y: synthetic
+  - A, S, M, Ms: hand-labelled legacy photos
+
+PNGs are 8-bit grayscale, where 255 is full ink. Use `libtool.py` to list, review, disable, reweight, merge and zip libraries.
+
+Also in the library folder: `style.json` (measured habits, above), `natural/*.png` (the writer's real
+lines; the image-generation style reference) and `review/` (contact sheets, `calibration*.png`:
+you / default / calibrated). `libtool.py zip` keeps everything except `review/`.

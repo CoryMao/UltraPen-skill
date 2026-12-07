@@ -1,0 +1,26 @@
+# UltraPen
+
+> UltraPen is an Agent Skill (`ultrapen/`) that turns a typed document (LaTeX or PDF: a cheat sheet, homework, notes) into pages in the user's own handwriting. It makes a handwriting template from the document itself, cuts the user's glyphs and measures their writing habits from the filled template, typesets text and LaTeX math with them, fits the size to the pages, checks the result automatically and writes a lossless PDF on A4 or US Letter. Plain Python (numpy, opencv-python-headless, pillow, pymupdf); runs locally.
+
+To install it for a user, follow AGENTS.md. To use it, follow SKILL.md from step 0: ask for the paper size, the document, a saved library and colours before doing anything else.
+
+## Start here
+
+- [AGENTS.md](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/AGENTS.md): install the skill in any harness, verify it with the self-test, then start
+- [SKILL.md](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/ultrapen/SKILL.md): the workflow the agent follows, one command per stage
+- [README](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/README.md): what it does, install per app, example prompts
+
+## References
+
+- [Markup and config](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/ultrapen/references/markup.md): content.md and config.json syntax
+- [Editing a rendered sheet](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/ultrapen/references/edits.md): element numbers and edit ops
+- [Pitfalls and QA checklist](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/ultrapen/references/pitfalls.md)
+- [Running the stages by hand](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/ultrapen/references/by-hand.md): other ways to build a library (font, photos of notes)
+- [Image generation for missing glyphs](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/ultrapen/references/imagegen.md): only when the user asks
+- [How it works](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/docs/how-it-works.md): pipeline, calibration, rendering, checks
+
+## Optional
+
+- [Example cheat sheet](https://github.com/CoryMao/UltraPen-skill/tree/main/ultrapen/examples/math-stats): 2 pages of math and statistics, content.md and config.json
+- [Example homework](https://github.com/CoryMao/UltraPen-skill/tree/main/ultrapen/examples/homework): one portrait page, one column
+- [Skill README](https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/ultrapen/README.md): files of the skill folder
