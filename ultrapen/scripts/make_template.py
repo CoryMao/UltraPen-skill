@@ -38,7 +38,7 @@ XH_MM = 5.0
 G_ASC, G_XH, G_BASE, G_DESC = 1.5, 5.5, 10.5, 15.0     # guide lines, mm below the writing-area top
 
 # ---- natural-writing pages (known content; calibrate.py measures them)
-NAT_XH = 4.0                                 # dotted x-height guide on the ruled lines (mm)
+NAT_XH = 4.0                                 # dashed x-height guide on the ruled lines (mm), as in the boxes
 NAT_X0, NAT_X1 = 15.0, 195.0
 SENTENCES = ['The quick brown fox jumps over', 'the lazy dog. Pack my box with', 'five dozen liquor jugs!',
              'Energy is conserved, never lost.', 'A prime has exactly two factors.', 'Means of large samples look',
@@ -143,10 +143,71 @@ def page_frame(doc, fontfile, page_no, npages, title, template_id, lines, title_
     return pg, fn
 
 
+BOX_GUIDES = ((G_ASC, 0.86, 0.3, '[0.6 1.2] 0'), (G_XH, 0.8, 0.3, '[1.6 1.2] 0'),     # top dotted, dashed,
+              (G_BASE, 0.66, 0.45, None), (G_DESC, 0.86, 0.3, '[0.6 1.2] 0'))         # solid, bottom dotted
+BOX_HELP = ['One character per box, in the same pen and size as you want on the sheet.',
+            'Write each one on the guide lines like the example on the right.',
+            'The lines are a guide: keep your usual proportions. Stay inside the box; skip nothing.']
+# what each guide line is for, printed next to the example (the engine itself measures the writer's x-height from
+# their small letters and keeps every glyph's height and depth relative to it; only the solid line is a reference)
+EXAMPLE_LABELS = ['capitals, digits, b d f h k l t: up to about here', 'small letters (a c e m n o ...): up to here',
+                  'every character sits on the solid line', 'tails of g j p q y: below, to about here']
+EXAMPLE_S = 0.52                             # the example boxes, at this scale of a real box
+EXAMPLE_INK = (0.16, 0.33, 0.72)
+
+
+def example_strokes():
+    """'A h a p' written into boxes, in real-box mm (x across the 15 mm area, y down from its top): a capital up to
+    about the top dotted line, a tall letter, a small letter up to the dashed line, a tail below the solid line"""
+    a, x, b, d = G_ASC + 0.5, G_XH, G_BASE, G_DESC - 0.5
+    mid = (x + b) / 2
+    return [
+        [('l', [(4.4, b), (7.5, a), (10.6, b)]), ('l', [(5.6, mid + 0.6), (9.4, mid + 0.6)])],              # A
+        [('l', [(5.4, a), (5.4, b)]), ('c', [(5.4, x + 2.2), (6.0, x - 0.1), (9.6, x - 0.5), (9.6, x + 2.2)]),
+         ('l', [(9.6, x + 2.2), (9.6, b)])],                                                                    # h
+        [('o', (5.0, x, 9.4, b)), ('l', [(9.4, x), (9.4, b)])],                                                 # a
+        [('l', [(5.4, x), (5.4, d)]), ('o', (5.4, x, 9.8, b))],                                                 # p
+    ]
+
+
+def draw_example(pg, fn, fontfile, x_right, y_top):
+    """four small boxes with the guide lines and 'A h a p' written in them, each line named on the right"""
+    s = EXAMPLE_S
+    aw, gap = AREA_W * s, 0.8
+    font = fitz.Font(fontfile=fontfile) if fontfile else fitz.Font('helv')
+    lab_w = max(font.text_length(t, fontsize=4.3) for t in EXAMPLE_LABELS) / MM
+    stub = 2.0
+    x0 = x_right - lab_w - 1.0 - stub - 4 * aw - 3 * gap
+    P = lambda bx, u, v: fitz.Point((bx + u * s) * MM, (y_top + v * s) * MM)
+    for k, strokes in enumerate(example_strokes()):
+        bx = x0 + k * (aw + gap)
+        pg.draw_rect(R(bx, y_top, aw, AREA_H * s), color=(0.74, 0.74, 0.74), width=0.3)
+        for gy, col, w, dash in BOX_GUIDES:
+            pg.draw_line(P(bx, 0, gy), P(bx, AREA_W, gy), color=(col, col, col), width=w, dashes=dash)
+        sh = pg.new_shape()
+        for kind, pts in strokes:
+            if kind == 'l':
+                sh.draw_polyline([P(bx, u, v) for u, v in pts])
+            elif kind == 'c':
+                sh.draw_bezier(*[P(bx, u, v) for u, v in pts])
+            else:
+                u0, v0, u1, v1 = pts
+                sh.draw_oval(fitz.Rect(P(bx, u0, v0), P(bx, u1, v1)))
+        sh.finish(color=EXAMPLE_INK, width=0.7, lineCap=1, lineJoin=1, closePath=False)
+        sh.commit()
+    xe = x0 + 4 * aw + 3 * gap
+    for (gy, col, w, dash), text in zip(BOX_GUIDES, EXAMPLE_LABELS):
+        y = y_top + gy * s
+        pg.draw_line(fitz.Point(xe * MM, y * MM), fitz.Point((xe + stub) * MM, y * MM), color=(col, col, col),
+                     width=w, dashes=dash)
+        pg.insert_text(fitz.Point((xe + stub + 1.0) * MM, (y + 0.55) * MM), text, fontname=fn, fontsize=4.3,
+                       color=(0.4, 0.4, 0.4))
+
+
 def build_cells(doc, fontfile, pchars, page_no, npages, template_id, title, tid=None):
-    pg, fn = page_frame(doc, fontfile, page_no, npages, title, template_id,
-                        ['One character per box, sitting on the solid baseline; small letters reach the dashed line. '
-                         'Same pen & size as you want on the sheet. Stay inside the box. Skip nothing.'], tid=tid)
+    pg, fn = page_frame(doc, fontfile, page_no, npages, title, template_id, BOX_HELP, title_y=20.6, line_y=24.4,
+                        tid=tid)
+    draw_example(pg, fn, fontfile, GRID_X0 + (NCOL - 1) * PITCH_X + 0.5 + AREA_W, 21.8)
     cells = []
     for k, ch in enumerate(pchars):
         r, c = divmod(k, NCOL)
@@ -160,8 +221,7 @@ def build_cells(doc, fontfile, pchars, page_no, npages, template_id, title, tid=
             pg.insert_text(fitz.Point((ax + 5.0) * MM, (y0 + 3.0) * MM), hint, fontname=fn, fontsize=4.3,
                            color=(0.55, 0.55, 0.55))
         pg.draw_rect(R(ax, ay, AREA_W, AREA_H), color=(0.74, 0.74, 0.74), width=0.35)
-        for gy, col, w, dash in ((G_ASC, 0.86, 0.3, '[0.6 1.2] 0'), (G_XH, 0.8, 0.3, '[1.6 1.2] 0'),
-                                 (G_BASE, 0.66, 0.45, None), (G_DESC, 0.86, 0.3, '[0.6 1.2] 0')):
+        for gy, col, w, dash in BOX_GUIDES:
             pg.draw_line(fitz.Point(ax * MM, (ay + gy) * MM), fitz.Point((ax + AREA_W) * MM, (ay + gy) * MM),
                          color=(col, col, col), width=w, dashes=dash)
         cells.append({'ch': ch, 'row': r, 'col': c, 'area_mm': [ax, ay, AREA_W, AREA_H]})
@@ -187,7 +247,7 @@ def ruled_line(pg, y_base):
                  color=(0.72, 0.72, 0.72), width=0.4)
     yx = y_base - NAT_XH
     pg.draw_line(fitz.Point(NAT_X0 * MM, yx * MM), fitz.Point(NAT_X1 * MM, yx * MM),
-                 color=(0.84, 0.84, 0.84), width=0.3, dashes='[0.5 1.5] 0')
+                 color=(0.84, 0.84, 0.84), width=0.3, dashes='[1.6 1.2] 0')
 
 
 def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, items=None, tid=None, part=None,
@@ -197,11 +257,12 @@ def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, item
         if custom:
             intro = [f'NATURAL WRITING{part or ""} - lines from YOUR cheat sheet.  Copy each one on the ruled line under it',
                      'exactly the way you would write it on the sheet: your usual spacing and slant, small letters about as',
-                     'tall as the dotted line.  Do not imitate the printed letters.  Same pen as the boxes.  A skipped line is ignored.']
+                     'tall as the dashed line, tails below the solid line.  Do not imitate the printed letters.  Same pen as the boxes.  '
+                     'A skipped line is ignored.']
         else:
             intro = ['NATURAL WRITING 1/2 - copy each sentence on the ruled line under it in your normal handwriting, the way',
-                     'you would write your cheat sheet: your usual spacing and slant, small letters about as tall as the dotted',
-                     'line. Do not imitate the printed letters. Same pen as the boxes. A line you skip is simply ignored.']
+                     'you would write your cheat sheet: your usual spacing and slant, small letters about as tall as the dashed',
+                     'line, tails below the solid line. Do not imitate the printed letters. Same pen as the boxes. A skipped line is ignored.']
         G = NAT_TEXT
         items = SENTENCES if items is None else items
     else:

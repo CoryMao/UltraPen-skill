@@ -174,6 +174,16 @@ four corner squares in view.
 </details>
 
 <details>
+<summary><b>Which line does each letter go to in the boxes?</b></summary>
+
+Every character sits on the solid line. Small letters (a, c, e, m, n, o, ...) reach the dashed line.
+Capitals, digits and tall letters (b, d, f, h, k, l, t) reach about the top dotted line. The tails of
+g, j, p, q, y go below the solid line, toward the bottom dotted line. Each box page shows a small
+example at the top. The lines are only guides: UltraPen keeps your own proportions, so write the way
+you normally do.
+</details>
+
+<details>
 <summary><b>Is my handwriting uploaded anywhere?</b></summary>
 
 Not by UltraPen. The scripts run where your agent runs and send nothing anywhere. With an agent on

@@ -95,8 +95,12 @@ punctuation); 10 sentences and up to 8 formulas come from the sheet.
   glyphs on a first template): view it for layout problems; the look is not final.
 
 Send `hwcs/template/template.pdf` with the page count, the writing time and these instructions:
-- Box pages: one character per box, sitting on the solid baseline, small letters up to the dashed
-  line. Fill every box, writing each copy anew (no copy-paste).
+- Box pages: one character per box, placed like the small example at the top of each page. Every
+  character sits on the solid line; small letters (a c e m n o ...) reach the dashed line;
+  capitals, digits and b d f h k l t reach about the top dotted line; the tails of g j p q y go
+  below the solid line, toward the bottom dotted line. The lines are guides (the engine keeps the
+  writer's own proportions), but a tail written above the solid line makes that letter float.
+  Fill every box, writing each copy anew (no copy-paste).
 - Sentence and formula pages: copy each line from their sheet onto the ruled line under it, **the
   way they will write the cheat sheet** - their usual size, spacing, slant, script sizes, fractions
   and brackets; not imitating the print.
