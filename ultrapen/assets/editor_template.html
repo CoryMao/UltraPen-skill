@@ -25,7 +25,7 @@ main { flex: 1; display: flex; min-height: 0; }
 #pages { flex: 1; overflow: auto; background: var(--bg); padding: 18px; }
 .page { position: relative; margin: 0 auto 22px; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.18); }
 .page canvas { display: block; width: 100%; height: auto; }
-.page .no { position: absolute; left: -2px; top: -18px; font-size: 11px; color: var(--muted); }
+.page .no { position: absolute; right: 0; top: -18px; font-size: 11px; color: var(--muted); }
 .el { position: absolute; border: 1.5px solid transparent; border-radius: 3px; cursor: pointer; }
 .el:hover, .el.hot { border-color: rgba(36,87,197,.75); background: rgba(36,87,197,.06); }
 .el.sel { border-color: var(--accent); background: rgba(36,87,197,.12); }
@@ -63,7 +63,17 @@ textarea { width: 100%; min-height: 70px; border: 1px solid var(--line); border-
 #code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; min-height: 54px; }
 #status { font-size: 12.5px; white-space: pre-wrap; }
 .hint { font-size: 12px; color: var(--muted); margin: 4px 0; }
+.habit { margin: 8px 0 10px; }
+.habit .hn { font-weight: 600; font-size: 13px; }
+.habit .hk { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: var(--muted); margin-left: 6px; }
+.habit .hd { font-size: 12px; color: var(--muted); margin: 1px 0 2px; }
+.habit .hv { width: 52px; text-align: right; font-size: 12px; color: var(--muted); }
+.habit .hv.chg { color: #b06000; font-weight: 600; }
 .warn { color: var(--warn); }
+#hprev { margin: 6px 0 4px; }
+#hprev img { display: block; width: 100%; border: 1px solid var(--line); border-radius: 4px; background: #fff; margin: 2px 0 6px; }
+#hprev.busy { opacity: .55; }
+#hprev .pv { font-size: 11.5px; color: var(--muted); }
 details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 #tip { position: fixed; pointer-events: none; z-index: 10; background: #1d2027; color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 4px; display: none; max-width: 360px; }
 @media (max-width: 800px) { main { flex-direction: column; } aside { width: auto; height: 50%; border-left: 0; border-top: 1px solid var(--line); } }
@@ -92,13 +102,15 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 const D = /*__DATA__*/null;
 const TX = {
   zh: {
-    numbers: '显示编号', fit: '适合宽度', offline: '离线：导出修改交给 AI', live: '实时：本机重排',
+    numbers: '显示编号', fit: '适合宽度', offline: '离线：导出修改交给 AI', live: '实时：本机重排（{0} dpi 预览）',
+    liveHint: '这里和 out/ 里都是 {0} dpi 的预览。改完后运行 hwcs.py render，出打印用的终稿。',
+    multiFigs: '选中的都是图：图只能改宽度。', multiMixed: '颜色、大小和重写只用在其中 {0} 个文字元素上。',
     kinds: {section: '大标题', subsec: '小标题', bhead: '粗体标题', para: '段落', bullet: '要点', num: '编号项', display: '公式', fig: '图'},
     pick: '点一个元素开始修改（按住 Shift 可多选）。鼠标停在元素上会显示它的编号，也可以直接把编号告诉 AI。',
     sheet: '整张纸', size: '字号', locked: '已锁定（x 高 {0} mm）：改一处不会让整张纸变大变小', fitted: '自动适配页数（x 高 {0} mm）',
     lock: '锁定字号', unlock: '重新适配字号', colorKind: '按类型上色', habits: '书写习惯（全篇）', applyHabits: '加入修改',
-    variantAll: '全篇换字形', charPh: '输入一个字符', noVariants: '字库里这个字符只有一种写法', existing: '已有修改',
-    none: '无', color: '颜色', reset: '恢复默认', sizeOf: '大小', spacing: '间距（x 高）', before: '上方', after: '下方',
+    variantAll: '全篇换字形', charPh: '输入一个字符', noVariants: '字库里这个字符只有一种写法', notOnSheet: '这张纸上没有这个字符（或字库里没有它）', existing: '已有修改',
+    none: '无', color: '颜色', reset: '恢复默认', sizeOf: '大小', spacing: '间距（单位：x 高）', before: '上方', after: '下方',
     set: '设置', position: '位置', newCol: '从新的一栏开始', newPage: '从新的一页开始', noBreak: '取消换栏', up: '上移', down: '下移',
     redraw: '重写', redrawBlock: '整块重写', redrawWord: '只重写一个词（点它）：', redrawLine: '重写公式的第 {0} 行',
     glyph: '换字形', thisOnly: '只这一块', everywhere: '全篇', text: '文字', saveText: '保存文字', textHint: '公式每行以 $$ 开头；格式见 markup.md',
@@ -109,16 +121,35 @@ const TX = {
     apply: '应用并重排', applying: '正在应用并重排……', undoLive: '撤销上一次', applied: '已应用，正在刷新……', failed: '失败：',
     sizeLock: '锁定字号', sizeUnlock: '重新适配字号', removeEdit: '去掉已有修改', approx: '颜色是近似预览；其他修改在重排后才看得到。',
     orphans: '有修改的元素已经不存在（没有应用）：', stale: '内容在生成此页面后改过：编号不变，修改照样有效。',
+    xh: '"x 高"是小写字母 x 的高度，是这里大多数数值的单位。这张纸上 1 个 x 高约 {0} mm。',
+    sizeHint: '相对整张纸的字号：1.20 = 大 20%，0.80 = 小 20%。行距跟着变。',
+    spaceHint: '在这一块上方或下方额外加的空白，单位是 x 高（这张纸上 1 个约 {0} mm）。负数表示收紧。',
+    figHint: '图占这一栏宽度的比例：0.6 = 栏宽的 60%。',
+    posHint: '“从新的一栏/页开始”会把这一块和后面的内容推到下一栏或下一页。上移、下移是和相邻的块换位置。',
+    redrawHint: '随机重写一遍：换一组字形和抖动，内容和位置不变。',
+    glyphHint: '字库里同一个字的不同写法，点一个用在这一块或全篇。',
+    habitsHint: '这些是全篇的书写习惯，起点是这张纸现在用的值（字库校准值加上已有修改）。拖动后点“加入修改”。完整说明和示例图见 references/habits.md。',
+    habitOrig: '原值 {0}',
+    previewOf: '预览 #{0}（只写前几行，松开后点“加入修改”再“应用并重排”才改整张纸）', pvNew: '调整后', pvNow: '现在',
+    updated: '已更新（{0} 秒）', found: '检查发现：',
+    kindHint: '选一种类型（如小标题），再点颜色：全篇这一类都换成这个颜色。',
+    fields: {color: '颜色', scale: '倍数', before: '上方', after: '下方', width: '宽度', word: '词', nth: '第几处', line: '第几行',
+      char: '字符', glyph: '字形', set: '设为', find: '查找', replace: '替换为', all: '全部', markup: '内容', kind: '类型'},
+    colorNames: {black: '黑', darkblue: '深蓝', blue: '蓝', teal: '青', green: '绿', purple: '紫', violet: '紫罗兰', magenta: '洋红',
+      red: '红', darkred: '深红', orange: '橙', brown: '棕', gray: '灰', grey: '灰'},
+    breaks: {column: '新的一栏', page: '新的一页', none: '不换'},
     opText: {color: '颜色', size: '大小', space: '间距', break: '换栏', figure: '图宽', reroll: '重写', variant: '字形', hand: '书写习惯',
       text: '改文字', insert: '插入', delete: '删除', move: '移动'},
   },
   en: {
-    numbers: 'Numbers', fit: 'Fit width', offline: 'Offline: export the changes for the agent', live: 'Live: re-renders on this computer',
+    numbers: 'Numbers', fit: 'Fit width', offline: 'Offline: export the changes for the agent', live: 'Live: re-renders on this computer ({0}-dpi preview)',
+    liveHint: 'This page and out/ show {0}-dpi previews. When you are done, run hwcs.py render for the final pages to print.',
+    multiFigs: 'All selected elements are figures: a figure only has a width.', multiMixed: 'Colour, size and drawing anew apply to the {0} text elements among them.',
     kinds: {section: 'section', subsec: 'subsection', bhead: 'bold heading', para: 'paragraph', bullet: 'bullet', num: 'numbered', display: 'formula', fig: 'figure'},
     pick: 'Click an element to change it (Shift-click for several). Hovering shows its number; you can also tell the agent the number.',
     sheet: 'Whole sheet', size: 'Handwriting size', locked: 'Locked (x-height {0} mm): changing one place does not resize the sheet', fitted: 'Fitted to the pages (x-height {0} mm)',
     lock: 'Lock size', unlock: 'Fit size again', colorKind: 'Colour by kind', habits: 'Writing habits (whole sheet)', applyHabits: 'Add change',
-    variantAll: 'Glyph variant everywhere', charPh: 'a character', noVariants: 'The library has one variant of this character', existing: 'Existing edits',
+    variantAll: 'Glyph variant everywhere', charPh: 'a character', noVariants: 'The library has one variant of this character', notOnSheet: 'This character is not on the sheet (or not in the library)', existing: 'Existing edits',
     none: 'none', color: 'Colour', reset: 'Default', sizeOf: 'Size', spacing: 'Space (x-heights)', before: 'before', after: 'after',
     set: 'Set', position: 'Position', newCol: 'Start a new column', newPage: 'Start a new page', noBreak: 'No break', up: 'Move up', down: 'Move down',
     redraw: 'Draw anew', redrawBlock: 'Whole block', redrawWord: 'One word only (click it):', redrawLine: 'Formula line {0}',
@@ -130,6 +161,22 @@ const TX = {
     apply: 'Apply and re-render', applying: 'Applying and re-rendering…', undoLive: 'Undo the last apply', applied: 'Applied, reloading…', failed: 'Failed: ',
     sizeLock: 'lock the size', sizeUnlock: 'fit the size again', removeEdit: 'remove edit', approx: 'Colours are an approximate preview; other changes show after re-rendering.',
     orphans: 'Edits whose element no longer exists (not applied):', stale: 'The content changed after this page was made: numbers are stable, the edits still apply.',
+    xh: 'An "x-height" is the height of a small letter x; most values here are measured in it. On this sheet 1 x-height is about {0} mm.',
+    sizeHint: 'Handwriting size relative to the sheet: 1.20 = 20% bigger, 0.80 = 20% smaller. The line spacing follows.',
+    spaceHint: 'Extra space above or below this block, in x-heights (about {0} mm each on this sheet). Negative tightens.',
+    figHint: 'Share of the column width: 0.6 = 60% of the column.',
+    posHint: '"Start a new column/page" pushes this block and what follows to the next column or page. Up and down swap it with its neighbour.',
+    redrawHint: 'Draw it again at random: other glyph variants and jitter, same text and place.',
+    glyphHint: 'The variants of one character in the library; pick one for this block or everywhere.',
+    habitsHint: 'Writing habits for the whole sheet, starting at the values the sheet uses now (your calibration plus earlier edits). Move a slider, then "Add change". Full explanations with pictures: references/habits.md.',
+    habitOrig: 'was {0}',
+    previewOf: 'Preview of #{0} (first lines only; "Add change", then "Apply and re-render" changes the sheet)', pvNew: 'changed', pvNow: 'now',
+    updated: 'Updated ({0} s)', found: 'The check found:',
+    kindHint: 'Pick a kind (e.g. subsection), then a colour: every element of that kind gets it.',
+    fields: {color: 'colour', scale: 'scale', before: 'before', after: 'after', width: 'width', word: 'word', nth: 'occurrence', line: 'line',
+      char: 'character', glyph: 'glyph', set: 'set', find: 'find', replace: 'replace with', all: 'all', markup: 'markup', kind: 'kind'},
+    colorNames: {},
+    breaks: {column: 'new column', page: 'new page', none: 'no break'},
     opText: {color: 'colour', size: 'size', space: 'space', break: 'break', figure: 'figure width', reroll: 'draw anew', variant: 'variant', hand: 'habits',
       text: 'text', insert: 'insert', delete: 'delete', move: 'move'},
   },
@@ -157,32 +204,53 @@ let sizeReq = null;        // 'lock' | 'unlock' | null
 let sel = [];
 let zoom = null;           // px per mm; null = fit
 let delArmed = null;
+let lastStatus = '';       // live: what the last apply or undo did
+let busy = false;          // live: an apply or undo is running
+const glyphChar = {};      // the character last looked at in a glyph picker, per element ('' = whole sheet)
 const live = D.live && location.protocol.startsWith('http');
 
 function sameTarget(a, b) {
-  if (a.op !== b.op || a.op === 'reroll' || a.op === 'hand' || ['text', 'insert', 'delete', 'move'].includes(a.op)) return false;
+  // same rule as hwcs_edit.same_target: the newer op replaces the older (space and hand take over its other fields)
+  if (a.op !== b.op || a.op === 'reroll' || ['text', 'insert', 'delete', 'move'].includes(a.op)) return false;
+  if (a.op === 'hand') return true;
   if (a.op === 'variant') return a.char === b.char && a.id === b.id;
   if (a.op === 'color') return a.id === b.id && a.kind === b.kind;
-  if (a.op === 'space') return a.id === b.id && Object.keys(a).sort().join() === Object.keys(b).sort().join();
   return a.id === b.id;
 }
 function addOp(op) {
+  op = {...op};
+  for (const p of pending) if (sameTarget(p, op)) {
+    if (op.op === 'space') { for (const f of ['before', 'after']) if (op[f] === undefined && p[f] !== undefined) op[f] = p[f]; }
+    else if (op.op === 'hand') op.set = {...p.set, ...op.set};
+  }
   pending = pending.filter(p => !sameTarget(p, op));
   pending.push(op);
   refresh();
 }
+function current(opName, id, field) {
+  // the value an element has now for one field of an op: the pending change, else the existing edit
+  for (const o of [...pending].reverse()) if (o.op === opName && o.id === id && o[field] !== undefined) return o[field];
+  for (const o of [...D.edits].reverse()) if (!removed.includes(o) && o.op === opName && o.id === id && o[field] !== undefined) return o[field];
+  return undefined;
+}
+function habitName(k) { const i = D.hand_info[k]; return i ? (L === 'zh' ? i.zh : i.en) : k; }
 function describe(op) {
   const n = TX[L].opText[op.op] || op.op;
-  const parts = [];
+  const F = TX[L].fields, parts = [];
   if (op.id !== undefined) parts.push('#' + op.id);
   if (op.kind) parts.push(TX[L].kinds[op.kind] || op.kind);
   for (const [k, v] of Object.entries(op)) {
     if (['op', 'id', 'kind'].includes(k)) continue;
-    let s = typeof v === 'object' ? JSON.stringify(v) : String(v);
-    if (s.length > 50) s = s.slice(0, 48) + '…';
-    parts.push(k + '=' + s);
+    let s;
+    if (op.op === 'hand' && k === 'set') s = Object.entries(v).map(([hk, hv]) => habitName(hk) + ' ' + (+hv).toFixed(3)).join('，');
+    else if (k === 'color') s = TX[L].colorNames[v] || v;
+    else if (op.op === 'break' && k === 'before') { parts.push(TX[L].breaks[v] || v); continue; }
+    else if ((op.op === 'move' || op.op === 'insert') && k === 'after') { parts.push(L === 'zh' ? (v ? `放到 #${v} 后面` : '放到最前面') : (v ? `after #${v}` : 'to the top')); continue; }
+    else s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    if (s.length > 60) s = s.slice(0, 58) + '…';
+    parts.push((op.op === 'hand' ? '' : (F[k] || k) + ' ') + s);
   }
-  return n + ' ' + parts.join(' ');
+  return n + ' ' + parts.join(' · ');
 }
 
 // ------------------------------------------------------------------ pages
@@ -197,11 +265,27 @@ function buildPages() {
     const img = new Image();
     img.onload = () => { const ctx = c.getContext('2d', {willReadFrequently: true}); ctx.drawImage(img, 0, 0); canv[i] = {c, ctx, orig: ctx.getImageData(0, 0, p.w, p.h)}; paint(i); };
     img.src = p.src;
-    for (const e of D.elements) for (const pl of e.places) {
-      if (pl.page !== i + 1) continue;
+    const here = [];
+    for (const e of D.elements) for (const pl of e.places) if (pl.page === i + 1) here.push([e, pl]);
+    for (const [e, pl] of here) {
+      // a little room around the element to click, but never over a neighbour's (dense sheets have ~0.5 mm gaps)
+      let l = 0.8, r = 0.8, tp = 0.4, bt = 0.4;
+      for (const [f, q] of here) {
+        if (f === e) continue;
+        const xo = q.x_mm < pl.x_mm + pl.w_mm && pl.x_mm < q.x_mm + q.w_mm, yo = q.y_mm < pl.y_mm + pl.h_mm && pl.y_mm < q.y_mm + q.h_mm;
+        if (xo) {
+          if (q.y_mm >= pl.y_mm + pl.h_mm) bt = Math.min(bt, (q.y_mm - pl.y_mm - pl.h_mm) / 2);
+          else if (q.y_mm + q.h_mm <= pl.y_mm) tp = Math.min(tp, (pl.y_mm - q.y_mm - q.h_mm) / 2);
+          else if (yo) { tp = Math.min(tp, 0); bt = Math.min(bt, 0); }
+        }
+        if (yo) {
+          if (q.x_mm >= pl.x_mm + pl.w_mm) r = Math.min(r, (q.x_mm - pl.x_mm - pl.w_mm) / 2);
+          else if (q.x_mm + q.w_mm <= pl.x_mm) l = Math.min(l, (pl.x_mm - q.x_mm - q.w_mm) / 2);
+        }
+      }
       const box = h('div', {class: 'el', 'data-id': e.id, style:
-        `left:${(pl.x_mm - 0.8) / D.page_mm[0] * 100}%;top:${(pl.y_mm - 0.4) / D.page_mm[1] * 100}%;` +
-        `width:${(pl.w_mm + 1.6) / D.page_mm[0] * 100}%;height:${(pl.h_mm + 0.8) / D.page_mm[1] * 100}%`},
+        `left:${(pl.x_mm - l) / D.page_mm[0] * 100}%;top:${(pl.y_mm - tp) / D.page_mm[1] * 100}%;` +
+        `width:${(pl.w_mm + l + r) / D.page_mm[0] * 100}%;height:${(pl.h_mm + tp + bt) / D.page_mm[1] * 100}%`},
         h('span', {class: 'tag'}, '#' + e.id + ' ' + (TX[L].kinds[e.kind] || e.kind)));
       box.addEventListener('click', ev => { ev.stopPropagation(); select(e.id, ev.shiftKey || ev.metaKey || ev.ctrlKey); });
       box.addEventListener('mouseenter', ev => hot(e.id, true, ev));
@@ -287,23 +371,43 @@ function swatches(onPick, current) {
   row.append(inp);
   return row;
 }
-function glyphPicker(onPick, initial) {
+function glyphPicker(onPick, initial, chosen) {
+  // chosen(ch) -> the glyph id picked for ch so far (pending or saved), shown marked
   const wrap = h('div');
   const inp = h('input', {type: 'text', maxlength: 2, placeholder: t('charPh'), value: initial || '', style: 'width:110px'});
+  const key = chosen ? chosen.key : '';
   const box = h('div', {class: 'glyphs'});
   const show = () => {
     box.innerHTML = '';
     const ch = [...inp.value.trim()].pop() || '';
     const vs = D.glyphs[ch] || [];
+    if (ch && !vs.length) { box.append(h('span', {class: 'muted'}, t('notOnSheet'))); return; }
     if (ch && vs.length < 2) { box.append(h('span', {class: 'muted'}, t('noVariants'))); return; }
-    for (const v of vs) box.append(h('div', {class: 'g', title: v.id, on: {click: () => onPick(ch, v.id)}}, h('img', {src: v.src, alt: v.id}), v.id));
+    const was = chosen ? chosen(ch) : undefined;
+    for (const v of vs) {
+      const g = h('div', {class: 'g' + (v.id === was ? ' picked' : ''), title: v.id, on: {click: () => {
+        box.querySelectorAll('.g').forEach(x => x.classList.toggle('picked', x === g));
+        onPick(ch, v.id);
+      }}}, h('img', {src: v.src, alt: v.id}), v.id);
+      box.append(g);
+    }
   };
-  inp.addEventListener('input', show);
+  inp.addEventListener('input', () => { glyphChar[key] = inp.value; show(); });
   wrap.append(inp, box);
   show();
   return wrap;
 }
+function chosenVariant(id) {
+  const f = ch => {
+    const hit = o => o.op === 'variant' && o.char === ch && o.id === id;
+    const p = [...pending].reverse().find(hit) || [...D.edits].reverse().find(o => hit(o) && !removed.includes(o));
+    return p && p.glyph;
+  };
+  f.key = id === undefined ? '' : String(id);
+  return f;
+}
 function sect(title, ...kids) { return [h('h3', {}, title), ...kids]; }
+function xhmm() { return (D.locked || D.xh_mm).toFixed(2); }
 
 function panel() {
   const P = $('#panel');
@@ -324,26 +428,29 @@ function panel() {
     const val = h('span', {class: 'muted'}, '×' + (+sc).toFixed(2));
     const rng = h('input', {type: 'range', min: 0.5, max: 1.8, step: 0.05, value: sc,
       on: {input: ev => { val.textContent = '×' + (+ev.target.value).toFixed(2); }, change: ev => addOp({op: 'size', id, scale: +(+ev.target.value).toFixed(2)})}});
-    P.append(...sect(t('sizeOf'), h('div', {class: 'row'}, rng, val)));
+    P.append(...sect(t('sizeOf'), h('div', {class: 'row'}, rng, val), h('div', {class: 'hint'}, t('sizeHint'))));
   } else {
     const fw = (pending.find(o => o.op === 'figure' && o.id === id) || {width: e.fig_width || 0.8}).width;
     const val = h('span', {class: 'muted'}, Math.round(fw * 100) + '%');
     P.append(...sect(t('figW'), h('div', {class: 'row'}, h('input', {type: 'range', min: 0.1, max: 1, step: 0.05, value: fw,
-      on: {input: ev => { val.textContent = Math.round(ev.target.value * 100) + '%'; }, change: ev => addOp({op: 'figure', id, width: +ev.target.value})}}), val)));
+      on: {input: ev => { val.textContent = Math.round(ev.target.value * 100) + '%'; }, change: ev => addOp({op: 'figure', id, width: +ev.target.value})}}), val),
+      h('div', {class: 'hint'}, t('figHint'))));
   }
-  const b = h('input', {type: 'number', step: 0.2, value: 0}), a = h('input', {type: 'number', step: 0.2, value: 0});
+  const sb = +(current('space', id, 'before') || 0), sa = +(current('space', id, 'after') || 0);
+  const b = h('input', {type: 'number', step: 0.2, value: sb}), a = h('input', {type: 'number', step: 0.2, value: sa});
   P.append(...sect(t('spacing'), h('div', {class: 'row'}, t('before'), b, t('after'), a,
-    h('button', {on: {click: () => { const op = {op: 'space', id}; if (+b.value) op.before = +b.value; if (+a.value) op.after = +a.value;
-      if (op.before !== undefined || op.after !== undefined) addOp(op); }}}, t('set')))));
-  const k = ORDER.indexOf(id);
+    h('button', {on: {click: () => { if (+b.value !== sb || +a.value !== sa) addOp({op: 'space', id, before: +b.value, after: +a.value}); }}}, t('set'))),
+    h('div', {class: 'hint'}, t('spaceHint', xhmm()))));
+  const k = ORDER.indexOf(id), brk = current('break', id, 'before') || 'none';
   P.append(...sect(t('position'),
     h('div', {class: 'row'},
-      h('button', {on: {click: () => addOp({op: 'break', id, before: 'column'})}}, t('newCol')),
-      h('button', {on: {click: () => addOp({op: 'break', id, before: 'page'})}}, t('newPage')),
-      h('button', {on: {click: () => addOp({op: 'break', id, before: 'none'})}}, t('noBreak'))),
+      h('button', {class: brk === 'column' ? 'on' : '', on: {click: () => addOp({op: 'break', id, before: 'column'})}}, t('newCol')),
+      h('button', {class: brk === 'page' ? 'on' : '', on: {click: () => addOp({op: 'break', id, before: 'page'})}}, t('newPage')),
+      h('button', {class: brk === 'none' ? 'on' : '', on: {click: () => addOp({op: 'break', id, before: 'none'})}}, t('noBreak'))),
     h('div', {class: 'row'},
       h('button', {disabled: k < 1, on: {click: () => addOp({op: 'move', id, after: k >= 2 ? ORDER[k - 2] : 0})}}, '↑ ' + t('up')),
-      h('button', {disabled: k >= ORDER.length - 1, on: {click: () => addOp({op: 'move', id, after: ORDER[k + 1]})}}, '↓ ' + t('down')))));
+      h('button', {disabled: k >= ORDER.length - 1, on: {click: () => addOp({op: 'move', id, after: ORDER[k + 1]})}}, '↓ ' + t('down'))),
+    h('div', {class: 'hint'}, t('posHint'))));
   if (e.kind !== 'fig') {
     const words = h('div', {class: 'row'});
     for (const w of (e.words || []).slice(0, 80)) {
@@ -352,16 +459,16 @@ function panel() {
     }
     const lines = h('div', {class: 'row'});
     (e.lines || []).forEach((_, j) => { if (e.lines.length > 1) lines.append(h('button', {on: {click: () => { pending.push({op: 'reroll', id, line: j + 1}); refresh(); }}}, t('redrawLine', j + 1))); });
-    P.append(...sect(t('redraw'), h('div', {class: 'row'}, h('button', {on: {click: () => { pending.push({op: 'reroll', id}); refresh(); }}}, t('redrawBlock'))),
+    P.append(...sect(t('redraw'), h('div', {class: 'hint'}, t('redrawHint')), h('div', {class: 'row'}, h('button', {on: {click: () => { pending.push({op: 'reroll', id}); refresh(); }}}, t('redrawBlock'))),
       ...(e.kind === 'display' ? [lines] : [h('div', {class: 'hint'}, t('redrawWord')), words])));
     const first = [...(e.words || []).join('')].find(c => (D.glyphs[c] || []).length > 1) || '';
-    P.append(...sect(t('glyph'), glyphPicker((ch, gid) => {
+    P.append(...sect(t('glyph'), h('div', {class: 'hint'}, t('glyphHint')), glyphPicker((ch, gid) => {
       const where = h('div', {class: 'row'},
         h('button', {on: {click: () => addOp({op: 'variant', id, char: ch, glyph: gid})}}, t('thisOnly')),
         h('button', {on: {click: () => addOp({op: 'variant', char: ch, glyph: gid})}}, t('everywhere')));
       const old = P.querySelector('.where'); if (old) old.remove();
       where.classList.add('where'); P.querySelector('.glyphs').after(where);
-    }, first)));
+    }, glyphChar[String(id)] || first, chosenVariant(id))));
     const ta = h('textarea', {}, e.edit_text || '');
     P.append(...sect(t('text'), ta, h('div', {class: 'row'}, h('button', {on: {click: () => {
       if (ta.value.trim() && ta.value !== (e.edit_text || '')) addOp({op: 'text', id, set: ta.value}); }}}, t('saveText'))),
@@ -376,32 +483,57 @@ function panel() {
 
 function multiPanel(P) {
   P.append(h('h2', {}, t('multi', sel.length)), h('div', {class: 'snip'}, sel.map(i => '#' + i + ' ' + EL.get(i).text.slice(0, 40)).join('\n')));
-  const ids = sel.filter(i => EL.get(i).kind !== 'fig');
-  P.append(...sect(t('color'), swatches(c => { ids.forEach(id => { pending = pending.filter(p => !(p.op === 'color' && p.id === id)); pending.push({op: 'color', id, color: c}); }); refresh(); })));
-  const val = h('span', {class: 'muted'}, '×1.00');
-  P.append(...sect(t('sizeOf'), h('div', {class: 'row'}, h('input', {type: 'range', min: 0.5, max: 1.8, step: 0.05, value: 1,
-    on: {input: ev => { val.textContent = '×' + (+ev.target.value).toFixed(2); }, change: ev => { ids.forEach(id => { pending = pending.filter(p => !(p.op === 'size' && p.id === id)); pending.push({op: 'size', id, scale: +(+ev.target.value).toFixed(2)}); }); refresh(); }}}), val)));
-  P.append(...sect(t('redraw'), h('button', {on: {click: () => { ids.forEach(id => pending.push({op: 'reroll', id})); refresh(); }}}, t('redrawBlock'))));
+  const ids = sel.filter(i => EL.get(i).kind !== 'fig'), figs = sel.filter(i => EL.get(i).kind === 'fig');
+  if (!ids.length) P.append(h('div', {class: 'hint'}, t('multiFigs')));
+  else {
+    if (figs.length) P.append(h('div', {class: 'hint'}, t('multiMixed', ids.length)));
+    P.append(...sect(t('color'), swatches(c => { ids.forEach(id => { pending = pending.filter(p => !(p.op === 'color' && p.id === id)); pending.push({op: 'color', id, color: c}); }); refresh(); })));
+    const val = h('span', {class: 'muted'}, '×1.00');
+    P.append(...sect(t('sizeOf'), h('div', {class: 'row'}, h('input', {type: 'range', min: 0.5, max: 1.8, step: 0.05, value: 1,
+      on: {input: ev => { val.textContent = '×' + (+ev.target.value).toFixed(2); }, change: ev => { ids.forEach(id => { pending = pending.filter(p => !(p.op === 'size' && p.id === id)); pending.push({op: 'size', id, scale: +(+ev.target.value).toFixed(2)}); }); refresh(); }}}), val)));
+    P.append(...sect(t('redraw'), h('button', {on: {click: () => { ids.forEach(id => pending.push({op: 'reroll', id})); refresh(); }}}, t('redrawBlock'))));
+  }
+  if (figs.length) {
+    const fv = h('span', {class: 'muted'}, '80%');
+    P.append(...sect(t('figW'), h('div', {class: 'row'}, h('input', {type: 'range', min: 0.1, max: 1, step: 0.05, value: 0.8,
+      on: {input: ev => { fv.textContent = Math.round(ev.target.value * 100) + '%'; }, change: ev => { figs.forEach(id => { pending = pending.filter(p => !(p.op === 'figure' && p.id === id)); pending.push({op: 'figure', id, width: +ev.target.value}); }); refresh(); }}}), fv),
+      h('div', {class: 'hint'}, t('figHint'))));
+  }
 }
 
 function sheetPanel(P) {
   P.append(h('h2', {}, t('sheet')), h('div', {class: 'hint'}, t('pick')));
   if (D.orphans.length) P.append(h('div', {class: 'warn'}, t('orphans') + ' ' + D.orphans.map(describe).join('; ')));
   const st = D.locked ? t('locked', D.locked.toFixed(3)) : t('fitted', D.xh_mm.toFixed(3));
-  P.append(...sect(t('size'), h('div', {class: 'muted'}, st), h('div', {class: 'row'},
+  P.append(...sect(t('size'), h('div', {class: 'muted'}, st), h('div', {class: 'hint'}, t('xh', xhmm())), h('div', {class: 'row'},
     h('button', {class: sizeReq === 'lock' ? 'on' : '', on: {click: () => { sizeReq = sizeReq === 'lock' ? null : 'lock'; refresh(); }}}, t('lock')),
     h('button', {class: sizeReq === 'unlock' ? 'on' : '', on: {click: () => { sizeReq = sizeReq === 'unlock' ? null : 'unlock'; refresh(); }}}, t('unlock')))));
   const kindSel = h('select', {}, ...['section', 'subsec', 'bhead', 'para', 'bullet', 'num', 'display'].map(k => h('option', {value: k}, TX[L].kinds[k])));
-  P.append(...sect(t('colorKind'), kindSel, swatches(c => addOp({op: 'color', kind: kindSel.value, color: c}))));
-  const vals = {};
+  P.append(...sect(t('colorKind'), h('div', {class: 'hint'}, t('kindHint')), kindSel, swatches(c => addOp({op: 'color', kind: kindSel.value, color: c}))));
+  const ph = pending.find(o => o.op === 'hand');
+  const vals = ph ? {...ph.set} : {};
   const rows = D.hand_keys.map(([k, lo, hi, step]) => {
-    const cur = D.hand[k];
-    const v = h('span', {class: 'muted', style: 'width:48px'}, (+cur).toFixed(3));
-    return h('div', {class: 'row'}, h('span', {style: 'width:92px;font-size:12px'}, k),
-      h('input', {type: 'range', min: lo, max: hi, step, value: cur, on: {input: ev => { v.textContent = (+ev.target.value).toFixed(3); vals[k] = +ev.target.value; }}}), v);
+    const cur = D.hand[k], info = D.hand_info[k] || {}, start = k in vals ? vals[k] : cur;
+    const v = h('span', {class: 'hv' + (k in vals ? ' chg' : ''), title: t('habitOrig', (+cur).toFixed(3))}, (+start).toFixed(3));
+    return h('div', {class: 'habit'},
+      h('div', {}, h('span', {class: 'hn'}, habitName(k)), h('span', {class: 'hk'}, k)),
+      h('div', {class: 'hd'}, L === 'zh' ? info.zh_desc : info.en_desc),
+      h('div', {class: 'row'}, h('input', {type: 'range', min: lo, max: hi, step, value: start, title: habitName(k),
+        on: {input: ev => {
+          const x = +ev.target.value;
+          v.textContent = x.toFixed(3);
+          if (Math.abs(x - cur) < step / 2) delete vals[k]; else vals[k] = x;      // back where it was: no change
+          v.classList.toggle('chg', k in vals);
+          habitPreview(vals, pbox);
+        }}}), v));
   });
-  P.append(...sect(t('habits'), ...rows, h('button', {on: {click: () => { if (Object.keys(vals).length) pending.push({op: 'hand', set: {...vals}}); refresh(); }}}, t('applyHabits'))));
-  P.append(...sect(t('variantAll'), glyphPicker((ch, gid) => addOp({op: 'variant', char: ch, glyph: gid}))));
+  const pbox = h('div', {id: 'hprev'});
+  P.append(...sect(t('habits'), h('div', {class: 'hint'}, t('habitsHint')), ...rows, pbox,
+    h('button', {on: {click: () => {
+      pending = pending.filter(o => o.op !== 'hand');               // one habits change, holding every moved slider
+      if (Object.keys(vals).length) pending.push({op: 'hand', set: {...vals}});
+      refresh(); }}}, t('applyHabits'))));
+  P.append(...sect(t('variantAll'), glyphPicker((ch, gid) => addOp({op: 'variant', char: ch, glyph: gid}), glyphChar[''] || '', chosenVariant(undefined))));
   const ul = h('ul', {class: 'list'});
   for (const op of D.edits) {
     const gone = removed.includes(op);
@@ -409,6 +541,46 @@ function sheetPanel(P) {
       h('button', {title: t('removeEdit'), on: {click: () => { removed = gone ? removed.filter(o => o !== op) : [...removed, op]; refresh(); }}}, gone ? '↺' : '×')));
   }
   P.append(...sect(t('existing'), D.edits.length ? ul : h('div', {class: 'muted'}, t('none'))));
+}
+
+let prevTimer = null, prevSeq = 0;
+function habitPreview(vals, box) {
+  // live only: the server writes one element now and with these habits (about 0.1 s), nothing changes yet
+  if (!live) return;
+  clearTimeout(prevTimer);
+  prevTimer = setTimeout(async () => {
+    const seq = ++prevSeq;
+    box.classList.add('busy');
+    try {
+      const r = await fetch('/api/preview', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-HWCS-Token': D.token},
+        body: JSON.stringify({set: vals, id: sel[0]})});
+      const j = await r.json();
+      if (seq !== prevSeq || !j.ok || !j.images.length) return;
+      const now = j.images.find(i => i.label === 'now'), nw = j.images.find(i => i.label === 'new');
+      box.innerHTML = '';
+      box.append(h('div', {class: 'hint'}, t('previewOf', nw.id)), h('div', {class: 'pv'}, t('pvNew')), h('img', {src: nw.src}),
+        h('div', {class: 'pv'}, t('pvNow')), h('img', {src: now.src}));
+    } catch (e) { /* the server stopped: no preview */ } finally { if (seq === prevSeq) box.classList.remove('busy'); }
+  }, 120);
+}
+function update(nd, secs, keepPending) {
+  // live: the new page data from the server, without reloading (keeps the scroll position and the selection;
+  // after an undo also the changes not applied yet)
+  const top = pagesEl.scrollTop, left = pagesEl.scrollLeft, keep = sel.slice();
+  for (const k of Object.keys(D)) if (!(k in nd)) delete D[k];
+  Object.assign(D, nd);
+  EL.clear(); D.elements.forEach(e => EL.set(e.id, e));
+  ORDER.length = 0; ORDER.push(...D.elements.map(e => e.id));
+  const ok = op => (op.id === undefined || EL.has(op.id)) && (!['insert', 'move'].includes(op.op) || !op.after || EL.has(op.after));
+  pending = keepPending ? pending.filter(ok) : [];
+  removed = keepPending ? removed.map(o => D.edits.find(e => JSON.stringify(e) === JSON.stringify(o))).filter(Boolean) : [];
+  if (!keepPending) sizeReq = null;
+  delArmed = null;
+  sel = keep.filter(id => EL.has(id));
+  sessionStorage.removeItem('hwcs-pending');
+  lastStatus = t('updated', secs.toFixed(1)) + ((D.problems || []).length ? '\n' + t('found') + '\n' + D.problems.slice(0, 6).join('\n') : '');
+  labels(); buildPages(); refresh();
+  pagesEl.scrollTop = top; pagesEl.scrollLeft = left;
 }
 
 // ------------------------------------------------------------------ pending list and export
@@ -443,22 +615,26 @@ function bottom() {
   B.append(ul);
   if (pending.some(o => o.op === 'color')) B.append(h('div', {class: 'hint'}, t('approx')));
   if (live) {
-    const status = h('div', {id: 'status'});
-    const go = h('button', {class: 'primary', disabled: !n, on: {click: async () => {
-      go.disabled = true; status.textContent = t('applying');
+    const failed = lastStatus.startsWith(t('failed'));
+    const status = h('div', {id: 'status', class: failed || ((D.problems || []).length && lastStatus) ? 'warn' : ''}, busy ? t('applying') : lastStatus);
+    const run = async (url, body, isUndo) => {
+      if (busy) return;                    // one apply or undo at a time
+      busy = true; go.disabled = undo.disabled = true; status.className = ''; status.textContent = t('applying');
       try {
-        const r = await fetch('/api/apply', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-HWCS-Token': D.token}, body: JSON.stringify(payload())});
+        const t0 = performance.now();
+        const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-HWCS-Token': D.token}, body});
         const j = await r.json();
-        if (j.ok) { status.textContent = t('applied'); sessionStorage.removeItem('hwcs-pending'); location.reload(); }
-        else { status.textContent = t('failed') + j.log.split('\n').filter(x => /not applied|PROBLEM|Error|error|stopped/.test(x)).join('\n').slice(0, 800); go.disabled = false; }
-      } catch (e) { status.textContent = t('failed') + e; go.disabled = false; }
-    }}}, t('apply'));
-    const undo = h('button', {on: {click: async () => {
-      status.textContent = t('applying');
-      const r = await fetch('/api/undo', {method: 'POST', headers: {'X-HWCS-Token': D.token}, body: '{}'});
-      const j = await r.json(); if (j.ok) location.reload(); else status.textContent = t('failed') + j.log.slice(-600);
-    }}}, t('undoLive'));
-    B.append(h('div', {class: 'row'}, go, undo, n ? h('button', {on: {click: () => { pending.pop(); refresh(); }}}, t('undoLast')) : null), status);
+        busy = false;
+        if (j.ok && j.data) update(j.data, (performance.now() - t0) / 1000, isUndo);
+        else lastStatus = t('failed') + (isUndo ? j.log.slice(-600) : j.log.split('\n').filter(x => /not applied|PROBLEM|Error|error|stopped/.test(x)).join('\n').slice(0, 800));
+      } catch (e) { lastStatus = t('failed') + e; }
+      busy = false;
+      bottom();
+    };
+    const go = h('button', {class: 'primary', disabled: !n || busy, on: {click: () => run('/api/apply', JSON.stringify(payload()), false)}}, t('apply'));
+    const undo = h('button', {disabled: busy, on: {click: () => run('/api/undo', '{}', true)}}, t('undoLive'));
+    B.append(h('div', {class: 'row'}, go, undo, n ? h('button', {on: {click: () => { pending.pop(); refresh(); }}}, t('undoLast')) : null), status,
+      h('div', {class: 'hint'}, t('liveHint', D.dpi || 200)));
   } else {
     const code = h('textarea', {id: 'code', readonly: true, placeholder: '…'});
     const mk = h('button', {class: 'primary', disabled: !n, on: {click: async () => { code.value = await makeCode(); code.select(); }}}, t('makeCode'));
@@ -475,14 +651,14 @@ function bottom() {
     }}}, t('download'));
     B.append(h('div', {class: 'row'}, mk, cp, dl, n ? h('button', {on: {click: () => { pending.pop(); refresh(); }}}, t('undoLast')) : null), code, h('div', {class: 'hint'}, t('codeHint')));
   }
-  try { sessionStorage.setItem('hwcs-pending', JSON.stringify({base: D.base, made: D.made, pending, removed, sizeReq})); } catch (e) { /* private mode */ }
+  try { sessionStorage.setItem('hwcs-pending', JSON.stringify({rev: D.rev, pending, removed, sizeReq})); } catch (e) { /* private mode */ }
 }
 
 // ------------------------------------------------------------------ chrome
 function labels() {
   document.documentElement.lang = L;
   $('#title').textContent = D.title + ' · ' + D.made;
-  $('#mode').textContent = live ? t('live') : t('offline');
+  $('#mode').textContent = live ? t('live', D.dpi || 200) : t('offline');
   $('#mode').className = 'mode' + (live ? ' live' : '');
   document.querySelectorAll('[data-t]').forEach(b => { b.textContent = t(b.dataset.t); });
   $('#lang').textContent = L === 'zh' ? 'EN' : '中文';
@@ -500,7 +676,7 @@ addEventListener('keydown', ev => {
 });
 try {
   const s = JSON.parse(sessionStorage.getItem('hwcs-pending') || 'null');
-  if (s && s.base === D.base && s.made === D.made) { pending = s.pending || []; removed = (s.removed || []).map(o => D.edits.find(e => JSON.stringify(e) === JSON.stringify(o))).filter(Boolean); sizeReq = s.sizeReq || null; }
+  if (s && s.rev && s.rev === D.rev) { pending = s.pending || []; removed = (s.removed || []).map(o => D.edits.find(e => JSON.stringify(e) === JSON.stringify(o))).filter(Boolean); sizeReq = s.sizeReq || null; }
 } catch (e) { /* ignore */ }
 labels();
 buildPages();

@@ -93,7 +93,8 @@ so the columns start at the top margin. With either a text or page numbers the h
 `LIB/style.json` (`params`; `evidence` says how many glyphs/lines each value rests on). `render_sheet.py`
 applies them automatically and prints `handwriting habits: calibrated`; `--uncalibrated` renders with the
 defaults for comparison. `"hand"` in `config.json` overrides single values on top of that. All values are in
-x-heights unless noted:
+x-heights unless noted. Every habit with its Chinese name, an explanation and example pictures:
+[habits.md](habits.md).
 
 | Key | Default | Meaning |
 |---|---|---|

@@ -425,17 +425,20 @@ def cmd_edit(a, st):
     text = open(st['content'], encoding='utf-8').read()
     blocks = E.parse_blocks(text)
     ids = HE.assign_ids(blocks, ipath)
-    kinds = {i: b[0] for b, i in zip(blocks, ids) if i is not None}
-    texts = {i: HE.block_sig(b)[1] for b, i in zip(blocks, ids) if i is not None}
-    # check every op first (content ops in sequence, as each changes the ids the next one sees)
+
+    def facts():
+        pairs = [(b, i) for b, i in zip(blocks, ids) if i is not None]
+        return {i: b[0] for b, i in pairs}, {i: HE.block_words(b) for b, i in pairs}
+
+    kinds, words = facts()
+    # a quick look at every op before anything is written; ops after a content op are checked again below, against
+    # the sheet as that op leaves it (it can delete an element or bring a new word)
+    first = True
     for op in ops:
-        err = HE.check_op(op, kinds, lib_ids or None, texts)
-        if err:
+        err = HE.check_op(op, kinds, lib_ids or None, words) if first else HE.check_op(op, kinds)
+        if err and (first or 'there is no element' not in err):
             raise SystemExit(f'not applied (nothing changed): {err}\n  {describe(op)}')
-        if op['op'] in HE.CONTENT:
-            for f in ('id', 'after'):
-                if op.get(f) is not None and op[f] != 0 and op[f] not in kinds:
-                    raise SystemExit(f'not applied (nothing changed): no element #{op[f]}')
+        first = first and op.get('op') not in HE.CONTENT
     n = HE.snapshot(st.work, files)
     touched = []
     try:
@@ -447,6 +450,9 @@ def cmd_edit(a, st):
             else:
                 print('already gone:', describe(op))
         for op in ops:
+            err = HE.check_op(op, kinds, lib_ids or None, words)
+            if err:
+                raise ValueError(f'{err}\n  {describe(op)}')
             if op['op'] in HE.CONTENT:
                 new_text, want = HE.apply_content(text, ids, op)
                 nblocks = E.parse_blocks(new_text)
@@ -468,7 +474,7 @@ def cmd_edit(a, st):
                     fresh = sorted(set(i for i in nids if i is not None) - set(kinds))
                 open(st['content'], 'w', encoding='utf-8').write(new_text)
                 text, blocks, ids = new_text, nblocks, nids
-                kinds = {i: b[0] for b, i in zip(blocks, ids) if i is not None}
+                kinds, words = facts()
                 touched += fresh if op['op'] == 'insert' else [op['id']]
                 print('content:', describe(op) + (f'  -> new element(s) #{", #".join(map(str, fresh))}' if fresh else ''))
             else:

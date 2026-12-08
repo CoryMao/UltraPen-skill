@@ -7,7 +7,7 @@ Layout units: 1 unit = the handwriting's x-height.  Inside boxes y points UP and
 All tuning lessons from earlier runs are built in (optical spacing, padded rotations, parallel norm bars,
 minimum parenthesis height, minimum minus width, script sizes) - see references/pitfalls.md.
 """
-import json, math, os, re, sys, zlib
+import hashlib, json, math, os, re, sys, zlib
 import numpy as np
 import cv2
 from PIL import Image
@@ -315,7 +315,9 @@ class Lib:
         if len(vs) > 1 and key in self.last:
             w[self.last[key]] *= 0.25
             w /= w.sum()
-        i = int(RNG.choice(len(vs), p=w))
+        c = np.cumsum(w)              # = RNG.choice(len(vs), p=w) (numpy's own steps, same draw), without its checks
+        c /= c[-1]
+        i = int(c.searchsorted(RNG.random(), side='right'))
         if FORCE:                     # 'variant' edits: the draw above still happens, so nothing else shifts
             gid = FORCE.get((CUR_BID, ch), FORCE.get((CUR_BID, key), FORCE.get((None, ch), FORCE.get((None, key)))))
             if gid is not None:
@@ -779,6 +781,8 @@ class MathParser:
 
     def parse_atom(self, st):
         tok = self.next()
+        if tok is None:          # the formula ended early (e.g. \frac{a): nothing more to draw
+            return None
         cls = 'ord'
         base = None
         limits = False
@@ -2022,7 +2026,7 @@ def parse_blocks(text, spans=None):
 class Item:
     def __init__(self, kind, **kw):
         self.kind = kind
-        self.bid = self.li = None
+        self.bid = self.li = self.ck = None
         self.__dict__.update(kw)
 
 
@@ -2162,9 +2166,54 @@ def block_color(look, bid, kind, role):
     return color_by_name(c) if c else C(role)
 
 
-def shape_blocks(blocks, seed, ids=None, look=None):
+class Memo:
+    """results kept between passes in one process (the editor's live server, render_sheet.Session): an entry
+    lives while it was used in one of the last two passes, so undoing a change finds the earlier results too"""
+
+    def __init__(self):
+        self.d, self.used, self.prev = {}, set(), set()
+        self.hits = self.misses = 0
+
+    def get(self, k):
+        v = self.d.get(k)
+        if v is None:
+            self.misses += 1
+        else:
+            self.hits += 1
+            self.used.add(k)
+        return v
+
+    def put(self, k, v):
+        self.d[k] = v
+        self.used.add(k)
+
+    def done(self):
+        keep = self.used | self.prev
+        self.d = {k: v for k, v in self.d.items() if k in keep}
+        self.prev, self.used = self.used, set()
+
+
+def shape_key(seed, look):
+    """what every block's shape depends on besides the block itself: the seed, the habits, the style, the library
+    and the glyph variants chosen for everywhere"""
+    lib = (id(LIB), getattr(LIB, 'stamp', None))
+    return repr((seed, sorted(HAND.items()), json.dumps(STYLE, sort_keys=True, default=str), lib,
+                 sorted((k, v) for k, v in look.force.items() if k[0] is None)))
+
+
+def block_key(gkey, b, bid, look):
+    """a digest of everything one block's shape depends on (shape_blocks with a cache)"""
+    k = repr((gkey, b, bid, look.salt.get(bid, 0), look.color.get(bid), look.kcolor.get(b[0]), look.scale.get(bid),
+              sorted((kk, v) for kk, v in look.wsalt.items() if kk[0] == bid),
+              sorted((kk, v) for kk, v in look.force.items() if kk[0] == bid), look.figw.get(bid)))
+    return hashlib.sha1(k.encode('utf-8')).hexdigest()
+
+
+def shape_blocks(blocks, seed, ids=None, look=None, cache=None):
     """everything about the blocks that does not depend on the column width: words, formulas, marks, figures.
-    ids: block ids parallel to blocks (None for structural blocks) - turns on keyed randomness; look: Look()"""
+    ids: block ids parallel to blocks (None for structural blocks) - turns on keyed randomness; look: Look();
+    cache: a Memo - a block whose shape key (block_key) is in it is not shaped again (its warnings are counted
+    again).  Each shape of a numbered block carries its key as 'ck' (render_sheet keeps drawn lines by it)."""
     global RNG, CUR_BID, FORCE
     RNG = np.random.default_rng(seed)
     LIB.last = {}
@@ -2172,12 +2221,24 @@ def shape_blocks(blocks, seed, ids=None, look=None):
     FORCE = look.force
     sz = STYLE['sizes']
     shapes = []
+    gkey = shape_key(seed, look) if cache is not None else None
     for bi, b in enumerate(blocks):
         k = b[0]
         if k not in CONTENT_KINDS:
             shapes.append({'k': k, 'b': b})
             continue
         bid = ids[bi] if ids is not None else None
+        ck = None
+        if cache is not None and bid is not None:
+            ck = block_key(gkey, b, bid, look)
+            hit = cache.get(ck)
+            if hit is not None:
+                sh = dict(hit[0], brk=look.brk.get(bid), before=look.before.get(bid), after=look.after.get(bid))
+                for kind, key, n in hit[1]:
+                    WARN[kind][key] = WARN[kind].get(key, 0) + n
+                shapes.append(sh)
+                continue
+            w0 = {kind: dict(v) for kind, v in WARN.items()}
         CUR_BID = bid
         salt = look.salt.get(bid, 0)
         key = None
@@ -2217,8 +2278,15 @@ def shape_blocks(blocks, seed, ids=None, look=None):
             sh['im'] = fig_image(b[1], b[3])
             sh['frac'] = look.figw.get(bid, b[2]) if bid is not None else b[2]
             sh['file'] = b[1]
+        if ck is not None:
+            sh['ck'] = ck
+            delta = [(kind, key, n - w0[kind].get(key, 0)) for kind, v in WARN.items() for key, n in v.items()
+                     if n != w0[kind].get(key, 0)]
+            cache.put(ck, (sh, delta))
         shapes.append(sh)
     CUR_BID = None
+    if cache is not None:
+        cache.done()
     return shapes
 
 
@@ -2307,6 +2375,7 @@ def items_from_shapes(shapes, colw, warn_squeeze=True):
         li = 0
         for it in new:
             it.bid = bid
+            it.ck = sh.get('ck')
             if it.kind != 'gap':
                 it.li = li
                 li += 1
@@ -2452,7 +2521,8 @@ class Canvas:
         np.maximum(L[cy0:cy1, cx0:cx1], sub, out=L[cy0:cy1, cx0:cx1])
 
     def glyph(self, it, X, Y):
-        """X,Y: page px of the box origin (baseline)."""
+        """X,Y: page px of the box origin (baseline).  The placement is plain float arithmetic: numpy's overhead
+        on 2x2 matrices was a third of the drawing time."""
         v = it['v']
         XH = self.XH
         k = XH * it['s'] / v.ppu
@@ -2460,9 +2530,10 @@ class Canvas:
         CUR_XH = XH
         A, pad = src_alpha(v, stroke_change(v, k, it['bold']))
         kx, ky = k * it['sx'], k * it['sy']
-        tw, th = max(1, int(round(A.shape[1] * kx))), max(1, int(round(A.shape[0] * ky)))
+        h0, w0 = A.shape
+        tw, th = max(1, int(round(w0 * kx))), max(1, int(round(h0 * ky)))
         Ar = cv2.resize(A, (tw, th), interpolation=cv2.INTER_AREA if kx < 1 else cv2.INTER_LINEAR)
-        fx, fy = tw / A.shape[1], th / A.shape[0]
+        fx, fy = tw / w0, th / h0
         vb = (v.base + pad) * fy
         cx = tw / 2.0
         ax = X + (it['x']) * XH + cx - pad * fx
@@ -2470,16 +2541,20 @@ class Canvas:
         th_r = math.radians(it['rot'])
         c, s = math.cos(th_r), math.sin(th_r)
         shv = it['sh']
-        M = np.array([[c, -s], [s, c]]) @ np.array([[1, -shv], [0, 1]])
-        anc = np.array([cx, vb])
-        corners = np.array([[0, 0], [tw, 0], [0, th], [tw, th]], float) - anc
-        tc = corners @ M.T + np.array([ax, ay])
-        px0, py0 = int(math.floor(tc[:, 0].min())) - 1, int(math.floor(tc[:, 1].min())) - 1
-        px1, py1 = int(math.ceil(tc[:, 0].max())) + 1, int(math.ceil(tc[:, 1].max())) + 1
-        t = np.array([ax - px0, ay - py0]) - M @ anc
-        Mf = np.hstack([M, t[:, None]]).astype(np.float32)
+        m00, m01, m10, m11 = c, -c * shv - s, s, -s * shv + c          # rotation @ shear [[1, -sh], [0, 1]]
+        xs, ys = [], []
+        for qx, qy in ((0.0, 0.0), (tw, 0.0), (0.0, th), (tw, th)):     # the corners, about the anchor (cx, vb)
+            dx, dy = qx - cx, qy - vb
+            xs.append(m00 * dx + m01 * dy + ax)
+            ys.append(m10 * dx + m11 * dy + ay)
+        px0, py0 = int(math.floor(min(xs))) - 1, int(math.floor(min(ys))) - 1
+        px1, py1 = int(math.ceil(max(xs))) + 1, int(math.ceil(max(ys))) + 1
+        Mf = np.array([[m00, m01, ax - px0 - (m00 * cx + m01 * vb)],
+                       [m10, m11, ay - py0 - (m10 * cx + m11 * vb)]], np.float32)
         patch = cv2.warpAffine(Ar, Mf, (px1 - px0, py1 - py0), flags=cv2.INTER_LINEAR, borderValue=0)
-        self.blend(it['color'], px0, py0, (np.clip(patch, 0, 1) * 255).astype(np.uint8))
+        np.clip(patch, 0, 1, out=patch)
+        patch *= 255
+        self.blend(it['color'], px0, py0, patch.astype(np.uint8))
 
     def stroke(self, it, X, Y):
         from hwcs_synth import catmull, resample
@@ -2621,9 +2696,12 @@ class Canvas:
         for col, (M, (x0, y0, x1, y1)) in self.marks.items():
             if x1 <= x0 or y1 <= y0:
                 continue
-            a = M[y0:y1, x0:x1].astype(np.float32)[..., None] / 255.0
+            m = M[y0:y1, x0:x1]
+            on = m > 0                    # only where there is highlighter: elsewhere f = 1 changes nothing
+            a = m[on].astype(np.float32)[:, None] / 255.0
             f = 1.0 - a * (1.0 - np.array(col, np.float32) / 255.0)
-            out[y0:y1, x0:x1] = np.clip(out[y0:y1, x0:x1] * f + 0.5, 0, 255).astype(out.dtype)
+            o = out[y0:y1, x0:x1]
+            o[on] = np.clip(o[on] * f + 0.5, 0, 255).astype(out.dtype)
         return out
 
     def image(self, im, x, y, w, h):
@@ -2633,6 +2711,20 @@ class Canvas:
         hh, ww = a.shape[:2]
         hh, ww = min(hh, self.H - y0), min(ww, self.W - x0)
         self.rgb[y0:y0 + hh, x0:x0 + ww] = np.minimum(self.rgb[y0:y0 + hh, x0:x0 + ww], a[:hh, :ww])
+
+    def paste(self, r, ox, oy):
+        """draw a Raster (what a Recorder recorded) with its origin at whole pixels (ox, oy): exactly what drawing
+        the item here would have done (max-blending is order-free; highlighter strokes go to their layers under
+        the ink; figures as in image())"""
+        for col, (x0, y0, A) in r.layers.items():
+            self.blend(col, x0 + ox, y0 + oy, A)
+        for col, (x0, y0, A) in r.marks.items():
+            self._mark(col, x0 + ox, y0 + oy, A)
+        for x0, y0, a in r.figs:
+            x0, y0 = x0 + ox, y0 + oy
+            hh, ww = a.shape[:2]
+            hh, ww = min(hh, self.H - y0), min(ww, self.W - x0)
+            self.rgb[y0:y0 + hh, x0:x0 + ww] = np.minimum(self.rgb[y0:y0 + hh, x0:x0 + ww], a[:hh, :ww])
 
     def compose(self):
         """the page: every colour layer blended over the white page and the figures, in integers and only inside
@@ -2662,3 +2754,62 @@ class Canvas:
             a = L.astype(np.float32)[..., None] / 255.0
             out = out * (1 - a) + np.array(col, np.float32) * a
         return np.clip(out + 0.5, 0, 255).astype(np.uint8)
+
+
+class Raster:
+    """what one layout item draws, relative to its origin: per colour (x0, y0, alpha), the same for its highlighter
+    strokes (marks), and the figures' pixels"""
+
+    def __init__(self, layers, figs, marks=None):
+        self.layers, self.figs, self.marks = layers, figs, marks or {}
+
+    def ink(self, thr=60):
+        """(x0, y0, mask): where the item's ink is darker than thr (qa.find_collisions' test), or None"""
+        if not self.layers:
+            return None
+        bx = [(x0, y0, x0 + A.shape[1], y0 + A.shape[0]) for x0, y0, A in self.layers.values()]
+        X0, Y0 = min(b[0] for b in bx), min(b[1] for b in bx)
+        X1, Y1 = max(b[2] for b in bx), max(b[3] for b in bx)
+        m = np.zeros((Y1 - Y0, X1 - X0), bool)
+        for x0, y0, A in self.layers.values():
+            m[y0 - Y0:y0 - Y0 + A.shape[0], x0 - X0:x0 - X0 + A.shape[1]] |= A > thr
+        return X0, Y0, m
+
+
+class Recorder(Canvas):
+    """a canvas without edges that keeps what is drawn on it, for drawing it again elsewhere (Canvas.paste)"""
+
+    def __init__(self, XH):
+        self.XH = XH
+        self.ops, self.figs, self.mops = [], [], []
+        self.hl = []
+
+    def blend(self, color, x0, y0, patch):
+        self.ops.append((tuple(color) if color is not None else (0, 0, 0), x0, y0, patch))
+
+    def _mark(self, col, x0, y0, patch):
+        self.mops.append((tuple(col), x0, y0, patch))
+
+    def image(self, im, x, y, w, h):
+        im2 = im.resize((max(1, int(w)), max(1, int(h))), Image.LANCZOS)
+        self.figs.append((int(x), int(y), np.asarray(im2)))
+
+    def raster(self):
+        """what was drawn (highlighter strokes still pending are drawn first), each colour flattened into one patch"""
+        self.highlight()
+        return Raster(self.flat(self.ops), self.figs, self.flat(self.mops))
+
+    @staticmethod
+    def flat(ops):
+        boxes = {}
+        for col, x0, y0, p in ops:
+            b = boxes.get(col)
+            x1, y1 = x0 + p.shape[1], y0 + p.shape[0]
+            boxes[col] = (x0, y0, x1, y1) if b is None else (min(b[0], x0), min(b[1], y0), max(b[2], x1),
+                                                              max(b[3], y1))
+        layers = {col: (b[0], b[1], np.zeros((b[3] - b[1], b[2] - b[0]), np.uint8)) for col, b in boxes.items()}
+        for col, x0, y0, p in ops:
+            X0, Y0, A = layers[col]
+            sub = A[y0 - Y0:y0 - Y0 + p.shape[0], x0 - X0:x0 - X0 + p.shape[1]]
+            np.maximum(sub, p, out=sub)
+        return layers

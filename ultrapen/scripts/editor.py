@@ -11,7 +11,7 @@ existing edits, the current writing habits and small pictures of the library var
 sheet uses.  It never loads anything from the network.  A code looks like HWCS1:<base64url(deflate(JSON))>;
 `hwcs.py edit --import CODE_OR_FILE` applies it.
 """
-import argparse, base64, hashlib, io, json, os, secrets, subprocess, sys, threading, time, zlib
+import argparse, base64, hashlib, io, json, os, secrets, sys, threading, time, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -29,9 +29,10 @@ def b64(data):
 
 
 def page_jpeg(path, dpi):
+    """a page (a PNG file or an RGB array) as a JPEG data URL of at most MAX_DPI: (src, width, height)"""
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
-    im = Image.open(path).convert('RGB')
+    im = Image.open(path).convert('RGB') if isinstance(path, str) else Image.fromarray(path)
     if dpi > MAX_DPI:
         f = MAX_DPI / dpi
         im = im.resize((int(im.width * f), int(im.height * f)), Image.LANCZOS)
@@ -40,8 +41,9 @@ def page_jpeg(path, dpi):
     return 'data:image/jpeg;base64,' + b64(bio.getvalue()), im.width, im.height
 
 
-def glyph_thumbs(lib, chars, height=40):
-    """{ch: [{id, src}]}: small pictures of the enabled variants of these characters"""
+def glyph_thumbs(lib, chars, height=40, memo=None):
+    """{ch: [{id, src}]}: small pictures of the enabled variants of these characters.  memo: a dict kept between
+    calls (the live server): pictures already made for this library are not made again"""
     import numpy as np
     from PIL import Image
     import hwcs_engine as E
@@ -49,6 +51,17 @@ def glyph_thumbs(lib, chars, height=40):
     p = os.path.join(lib or '', 'index.json')
     if not lib or not os.path.exists(p):
         return out
+    if memo is not None:
+        key = (os.path.abspath(lib), os.path.getmtime(p))
+        if memo.get('key') != key:
+            memo.clear()
+            memo.update(key=key, idx=json.load(open(p, encoding='utf-8'))['glyphs'], ch={})
+        todo = [c for c in chars if c not in memo['ch']]
+        if todo:
+            got = glyph_thumbs(lib, set(todo), height)
+            for c in todo:
+                memo['ch'][c] = got.get(c, [])
+        return {c: memo['ch'][c] for c in chars if memo['ch'][c]}
     for g in json.load(open(p, encoding='utf-8'))['glyphs']:
         if not g.get('on', True) or g['ch'] not in chars:
             continue
@@ -70,39 +83,48 @@ def glyph_thumbs(lib, chars, height=40):
 
 
 def element_words(b):
-    """the words of an element as edits name them (reroll 'word'), in order, without repeats"""
-    import re
-    import hwcs_engine as E
-    k = b[0]
-    text = {'num': lambda: b[2], 'display': lambda: ''}.get(k, lambda: b[1] if len(b) > 1 and isinstance(b[1], str)
-                                                         else '')()
-    if k == 'fig':
-        return []
-    out = []
-    for kind, content, _, _ in E.parse_inline(text):
-        parts = [content] if kind == 'math' else [p for p in re.split(r' +', content) if p]
-        for p in parts:
-            w = E.norm_word(p)
-            if w and w not in out:
-                out.append(w)
-    return out
+    """the words of an element as edits name them (reroll 'word'), in order, without repeats (none for a formula:
+    the page offers its lines)"""
+    import hwcs_edit as HE
+    return [] if b[0] == 'display' else HE.block_words(b)
 
 
-def sheet_data(work, live=False, token=None):
-    """everything the page needs, from the work folder's last render"""
+def sheet_title(work, cfg):
+    """the page's title: the sheet's header text, else the name of the sheet it was made from"""
+    t = ((cfg.get('header') or {}).get('text') or '').strip()
+    if t:
+        return t
+    try:
+        src = json.load(open(os.path.join(work, 'hwcs.json'), encoding='utf-8')).get('source') or ''
+    except (OSError, ValueError):
+        src = ''
+    name = os.path.splitext(os.path.basename(src.rstrip('/\\')))[0]
+    if not name:
+        w = os.path.abspath(work)
+        name = os.path.basename(os.path.dirname(w)) if os.path.basename(w) == 'hwcs' else os.path.basename(w)
+    return name or 'UltraPen'
+
+
+def sheet_data(work, live=False, token=None, rep=None, sh=None, images=None, thumbs=None):
+    """everything the page needs, from the work folder's last render (or, live: the report, Sheet and page images
+    of the render just made, and the glyph pictures kept in thumbs)"""
     import hwcs_edit as HE
     import hwcs_engine as E
+    import hwcs_habits as HB
     import render_sheet as RS
-    rp = os.path.join(work, 'out', 'report.json')
-    if not os.path.exists(rp):
-        raise SystemExit('no render yet: hwcs.py render --preview first')
-    rep = json.load(open(rp, encoding='utf-8'))
-    if 'elements' not in rep:
-        raise SystemExit('the last render has no element numbers (older render_sheet.py): render again')
+    if rep is None:
+        rp = os.path.join(work, 'out', 'report.json')
+        if not os.path.exists(rp):
+            raise SystemExit('no render yet: hwcs.py render --preview first')
+        rep = json.load(open(rp, encoding='utf-8'))
+        if 'elements' not in rep:
+            raise SystemExit('the last render has no element numbers (older render_sheet.py): render again')
     content = open(rep['content'], encoding='utf-8').read()
     edits = HE.load_edits(os.path.join(work, 'edits.json'))
-    sh = RS.Sheet(rep['config'], rep['library'], rep.get('figures', []), rep['content'],
-                  calibrated=not rep.get('uncalibrated', False), ids_path=rep.get('ids'), edits_path=rep.get('edits'))
+    if sh is None:
+        sh = RS.Sheet(rep['config'], rep['library'], rep.get('figures', []), rep['content'],
+                      calibrated=not rep.get('uncalibrated', False), ids_path=rep.get('ids'),
+                      edits_path=rep.get('edits'))
     spans = []
     E.parse_blocks(content, spans)
     lines = content.split('\n')
@@ -122,28 +144,52 @@ def sheet_data(work, live=False, token=None):
         info[i] = d
     elements = [dict(e, **info.get(e['id'], {})) for e in rep['elements']]
     pages = []
-    for p in rep['pages']:
-        src, w, h = page_jpeg(p, rep['dpi'])
+    if images is not None:                 # encode the pages side by side (PIL releases the GIL)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max(1, len(images))) as pool:
+            enc = list(pool.map(lambda im: page_jpeg(im, rep['dpi']), images))
+    else:
+        enc = [page_jpeg(p, rep['dpi']) for p in rep['pages']]
+    for src, w, h in enc:
         pages.append({'src': src, 'w': w, 'h': h})
     chars = set()
     for it in rep['items']:
         chars.update(it.get('text', ''))
     chars.discard(' ')
     cfg = sh.cfg
-    hdr = (cfg.get('header') or {}).get('text') or os.path.basename(os.path.dirname(rep['content']))
+    ep = os.path.join(work, 'edits.json')
+    rev = hashlib.sha256(content.encode('utf-8') + (open(ep, 'rb').read() if os.path.exists(ep) else b'')).hexdigest()
     return {
-        'v': 1, 'title': hdr, 'made': time.strftime('%Y-%m-%d %H:%M'), 'page_mm': rep.get('page_mm') or
+        'v': 1, 'title': sheet_title(work, cfg), 'made': time.strftime('%Y-%m-%d %H:%M'), 'rev': rev[:16],
+        'dpi': rep['dpi'], 'page_mm': rep.get('page_mm') or
         [sh.geo.W, sh.geo.H], 'pages': pages, 'elements': elements,
         'edits': edits.get('edits', []), 'locked': HE.locked_xh(edits), 'xh_mm': rep['xh_mm'],
         'columns_used': rep['columns_used'], 'columns_target': rep['columns_target'],
         'hand': {k: E.HAND[k] for k, *_ in HAND_KEYS}, 'hand_keys': HAND_KEYS,
-        'glyphs': glyph_thumbs(rep['library'], chars), 'base': hashlib.sha256(content.encode('utf-8')).hexdigest()[:16],
+        'hand_info': {k: {'zh': HB.name(k, 'zh'), 'en': HB.name(k, 'en'), 'zh_desc': HB.explain(k, 'zh'),
+                          'en_desc': HB.explain(k, 'en')} for k, *_ in HAND_KEYS},
+        'glyphs': glyph_thumbs(rep['library'], chars, memo=thumbs), 'base': hashlib.sha256(content.encode('utf-8')).hexdigest()[:16],
         'colors': {'black': '#000000', 'darkblue': '#13286b', 'blue': '#1f4fd1', 'teal': '#11807a',
                    'green': '#1d8a3a', 'purple': '#493878', 'violet': '#6a2fb0', 'magenta': '#b0208f',
                    'red': '#d01c1c', 'darkred': '#8b0000', 'orange': '#e06c00', 'brown': '#7a4a1c',
                    'gray': '#555555'},
         'live': bool(live), 'token': token or '', 'orphans': rep.get('orphans') or [],
+        'problems': live_problems(rep),
     }
+
+
+def live_problems(rep):
+    """what the render check would call a PROBLEM, in short (shown in the live page)"""
+    out = []
+    w = rep.get('warnings', {})
+    if w.get('missing'):
+        out.append('missing glyphs: ' + ''.join(sorted(w['missing'])))
+    if rep['columns_used'] > rep['columns_target']:
+        out.append(f"overflow: {rep['columns_used']} columns, {rep['columns_target']} fit" +
+                   (' (size locked)' if rep.get('xh_locked') else ''))
+    for i in rep.get('collisions') or []:
+        out.append(f"page {i['page']} col {i['col']}: {i['kind']}: {i['text'][:50]}")
+    return out
 
 
 def build_html(work, live=False, token=None):
@@ -184,49 +230,204 @@ def decode_code(text):
 
 
 # --------------------------------------------------------------------------- live mode
+def why(e):
+    """an exception in one line, with where it happened (for the page's status and the console)"""
+    import traceback
+    if isinstance(e, SystemExit):
+        return str(e)
+    tb = traceback.extract_tb(e.__traceback__)
+    at = f' ({os.path.basename(tb[-1].filename)}:{tb[-1].lineno})' if tb else ''
+    return f'{type(e).__name__}: {e}{at}'
+
+
+class Live:
+    """the live editor's side on this computer: the sheet kept in memory (render_sheet.Session), so a change to one
+    element draws only that element again.  Edits go through hwcs.py edit (same checks, undo history); the files
+    in out/ (pages, sheet.pdf, report.json) are written after the answer, before the next change."""
+
+    def __init__(self, work, token=None, log=print):
+        import render_sheet as RS
+        import hwcs
+        self.work, self.token, self.log = work, token, log
+        self.st = hwcs.State(work)
+        self.ses = RS.Session()
+        self.thumbs = {}
+        self.lock = threading.Lock()
+        self.writer = None
+        self.sh = self.rep = self.data = None
+        self.html = None
+        self.changed = False               # an edit was applied: out/ holds previews now
+        try:
+            self.before_dpi = json.load(open(os.path.join(work, 'out', 'report.json'), encoding='utf-8')).get('dpi')
+        except (OSError, ValueError):
+            self.before_dpi = None
+
+    def render(self):
+        """render the work folder from memory (the caller holds the lock); returns seconds"""
+        import hwcs
+        t0 = time.time()
+        if self.writer is not None:
+            self.writer.join()
+        st = self.st = hwcs.State(self.work)
+        st.need('content', 'config', 'library')
+        sh = self.ses.sheet(st['config'], st['library'], [st['figures']] if st['figures'] else [], st['content'],
+                            ids_path=st.W('ids.json'), edits_path=st.W('edits.json'))
+        later, images = [], []
+        rep = self.ses.make(sh, st.W('out'), log=lambda m: None, images=images, defer=later)
+        self.sh, self.rep = sh, rep
+        self.data = sheet_data(self.work, True, self.token, rep=rep, sh=sh, images=images, thumbs=self.thumbs)
+        self.html = None
+        if st['compare']:
+            st['compare'] = None              # the page shows the change; no before | after image here
+        self.writer = threading.Thread(target=later[0], daemon=True)
+        self.writer.start()
+        return time.time() - t0
+
+    def page(self):
+        with self.lock:
+            if self.data is None:
+                self.render()
+            if self.html is None:
+                tpl = open(TEMPLATE, encoding='utf-8').read()
+                self.html = tpl.replace('/*__DATA__*/null', json.dumps(self.data, ensure_ascii=False).replace(
+                    '</', '<\\/'), 1).encode('utf-8')
+            return self.html
+
+    def edit(self, **kw):
+        """hwcs.py edit in this process (kw: import_, undo); then render.  Returns (ok, log, data)"""
+        import argparse as ap_
+        import contextlib
+        import hwcs
+        a = ap_.Namespace(ops=[], list=False, undo=False, drop=None, lock=False, unlock=False, import_=None)
+        for k, v in kw.items():
+            setattr(a, k, v)
+        buf = io.StringIO()
+        with self.lock:
+            if self.writer is not None:
+                self.writer.join()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    hwcs.cmd_edit(a, hwcs.State(self.work))
+            except SystemExit as e:
+                return False, buf.getvalue() + str(e), None
+            except Exception as e:             # a bug: the files are as cmd_edit left them, report it
+                return False, buf.getvalue() + 'error: ' + why(e), None
+            try:
+                dt = self.render()
+            except (SystemExit, Exception) as e:
+                # the edit was saved but the sheet cannot be drawn with it: take it back, so the files, the page and
+                # what is kept in memory all stay at the last sheet that worked
+                msg = buf.getvalue() + 'error: the sheet could not be drawn with this change: ' + why(e)
+                if not kw.get('undo'):
+                    import hwcs_edit as HE
+                    st = hwcs.State(self.work)
+                    HE.undo(st.work, hwcs.edit_files(st))
+                    msg += '\nnot applied (nothing changed): the change was taken back'
+                    try:
+                        self.render()
+                    except (SystemExit, Exception) as e2:
+                        msg += '\nand the sheet before it does not draw either: ' + why(e2)
+                self.log(msg.strip().split('\n')[-1])
+                return False, msg, None
+            self.changed = True
+            self.log(f'applied and re-rendered in {dt:.2f}s')
+            return True, buf.getvalue(), self.data
+
+    def preview(self, hand, bid=None, width=24.0, xh_px=28):
+        """one element (bid, else a paragraph or, for math habits, a formula) written now and with the habits
+        changed to hand: [(label, data URL)], drawn small and fast; nothing is kept"""
+        import numpy as np
+        from PIL import Image
+        import hwcs_engine as E
+        import hwcs_habits as HB
+        import render_sheet as RS
+        with self.lock:
+            if self.sh is None:
+                self.render()
+            sh = self.sh
+            pairs = [(b, i) for b, i in zip(sh.blocks, sh.ids) if i is not None and b[0] in ('para', 'bullet', 'num',
+                                                                                              'display')]
+            if not pairs:
+                return []
+            mathy = any(HB.HABITS.get(k, ('',))[0] in ('scripts', 'spacing', 'delims', 'fracs') for k in hand)
+            pick = None
+            if bid is not None:
+                pick = next((p for p in pairs if p[1] == bid), None)
+            if pick is None and mathy:
+                pick = next((p for p in pairs if p[0][0] == 'display' or '$' in str(p[0][1:])), None)
+            if pick is None:
+                pick = next((p for p in pairs if p[0][0] == 'para' and len(str(p[0][1])) >= 80), pairs[0])
+            b, i = pick
+            saved = dict(E.HAND)
+            out = []
+            try:
+                for label, extra in (('now', {}), ('new', hand)):
+                    E.HAND.update({k: (v if isinstance(E.DEFAULT_HAND[k], str) else float(v)) for k, v in extra.items()
+                                   if k in E.DEFAULT_HAND})
+                    shapes = E.shape_blocks([b], sh.cfg['seed'], [i], sh.look)
+                    items = [it for it in E.items_from_shapes(shapes, width) if it.kind != 'gap'][:4]
+                    h = sum(E.item_height(it) for it in items) + 0.6
+                    cv = E.Canvas(int((width + 1.0) * xh_px), int(h * xh_px), xh_px)
+                    y = 0.3
+                    for it in items:
+                        if it.kind in ('line', 'rule'):
+                            E.keyed(int(sh.cfg['render_seed']), it.bid, it.li)
+                        RS.draw_item(cv, it, 0.5 * xh_px, y * xh_px, xh_px, width)
+                        y += E.item_height(it)
+                    bio = io.BytesIO()
+                    Image.fromarray(np.ascontiguousarray(cv.compose())).save(bio, 'PNG', compress_level=1)
+                    out.append({'label': label, 'src': 'data:image/png;base64,' + b64(bio.getvalue()), 'id': i})
+                    E.HAND.clear()
+                    E.HAND.update(saved)
+            finally:
+                E.HAND.clear()
+                E.HAND.update(saved)
+            return out
+
+
 def serve(work, port=8765, open_browser=False):
-    """a local server: the page, plus POST /api/apply and /api/undo, which run hwcs.py edit and render --preview.
-    Listens on 127.0.0.1 only; every POST must carry the page's token."""
+    """a local server: the page, plus POST /api/apply and /api/undo (hwcs.py edit, then a render from memory) and
+    /api/preview (one element with changed habits).  Listens on 127.0.0.1 only; every POST must carry the page's
+    token.  The answer of apply and undo holds the new page data: the page updates without reloading."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import render_sheet as RS
     token = secrets.token_urlsafe(16)
-    lock = threading.Lock()
-    cache = {}
-    hwcs = [sys.executable, os.path.join(HERE, 'hwcs.py'), '--work', work]
-
-    def page():
-        rp = os.path.join(work, 'out', 'report.json')
-        key = (os.path.getmtime(rp) if os.path.exists(rp) else 0,
-               os.path.getmtime(os.path.join(work, 'edits.json')) if os.path.exists(os.path.join(work, 'edits.json'))
-               else 0)
-        if cache.get('key') != key:
-            cache['html'] = build_html(work, live=True, token=token).encode('utf-8')
-            cache['key'] = key
-        return cache['html']
-
-    def run(args):
-        r = subprocess.run(hwcs + args, capture_output=True, text=True)
-        return r.returncode == 0, (r.stdout + r.stderr)[-6000:]
+    live = Live(work, token)
+    print('preparing the sheet (the first render keeps everything in memory)...', flush=True)
+    with live.lock:
+        dt = live.render()
+    print(f'ready ({dt:.1f}s)', flush=True)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def send(self, code, body, ctype='application/json'):
-            self.send_response(code)
-            self.send_header('Content-Type', ctype + '; charset=utf-8')
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header('Content-Type', ctype + '; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass                           # the browser closed the tab or gave up waiting: nothing to tell
 
         def do_GET(self):
-            if self.path.split('?')[0] in ('/', '/index.html'):
+            path = self.path.split('?')[0]
+            if path in ('/', '/index.html'):
                 try:
-                    self.send(200, page(), 'text/html')
-                except SystemExit as e:
-                    self.send(500, str(e).encode('utf-8'), 'text/plain')
-            elif self.path == '/api/ping':
+                    self.send(200, live.page(), 'text/html')
+                except (SystemExit, Exception) as e:
+                    self.send(500, ('the sheet could not be drawn: ' + why(e)).encode('utf-8'), 'text/plain')
+            elif path == '/api/ping':
                 self.send(200, b'{"live": true}')
+            elif path == '/favicon.ico':
+                try:
+                    self.send_response(204)
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
             else:
                 self.send(404, b'{}')
 
@@ -237,29 +438,50 @@ def serve(work, port=8765, open_browser=False):
                 return
             n = int(self.headers.get('Content-Length') or 0)
             body = self.rfile.read(n).decode('utf-8') if n else '{}'
-            with lock:
-                if self.path == '/api/apply':
-                    ok, log = run(['edit', '--import', body])
-                elif self.path == '/api/undo':
-                    ok, log = run(['edit', '--undo'])
-                else:
-                    self.send(404, b'{}')
-                    return
-                if ok:
-                    ok2, log2 = run(['render', '--preview'])
-                    ok, log = ok2, log + '\n' + log2
-            self.send(200, json.dumps({'ok': ok, 'log': log}, ensure_ascii=False).encode('utf-8'))
+            if self.path == '/api/apply':
+                ok, log, data = live.edit(import_=body)
+            elif self.path == '/api/undo':
+                ok, log, data = live.edit(undo=True)
+            elif self.path == '/api/preview':
+                try:
+                    q = json.loads(body)
+                    res = {'ok': True, 'images': live.preview(dict(q.get('set') or {}), q.get('id'))}
+                except (ValueError, KeyError, TypeError) as e:
+                    res = {'ok': False, 'log': str(e)}
+                self.send(200, json.dumps(res).encode('utf-8'))
+                return
+            else:
+                self.send(404, b'{}')
+                return
+            self.send(200, json.dumps({'ok': ok, 'log': log, 'data': data}, ensure_ascii=False).replace(
+                '</', '<\\/').encode('utf-8'))
 
-    srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def handle_error(self, request, client_address):
+            if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                return                         # a closed connection, not a problem
+            super().handle_error(request, client_address)
+
+    srv = Server(('127.0.0.1', port), H)
     url = f'http://127.0.0.1:{port}/'
     print(f'editor (live): {url}  - open it in a browser on this computer; Ctrl+C stops it', flush=True)
     if open_browser:
         import webbrowser
         webbrowser.open(url)
+    if (live.before_dpi or 0) > RS.CHECK_DPI:
+        print(f'note: out/ held a {live.before_dpi}-dpi render; the live editor writes {RS.CHECK_DPI}-dpi previews '
+              f'there. When you are done, run hwcs.py render for the final pages.', flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    if live.writer is not None:
+        live.writer.join()
+    if live.changed:
+        print(f'\nout/ now holds a {RS.CHECK_DPI}-dpi preview of the edited sheet: run hwcs.py render for the final '
+              f'pages and sheet.pdf.', flush=True)
 
 
 def main():
