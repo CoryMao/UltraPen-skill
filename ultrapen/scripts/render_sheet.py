@@ -75,9 +75,9 @@ class Geometry:
         return colw_mm / xh_mm, colh_mm / xh_mm, colw_mm, colh_mm
 
 
-def shape(blocks, seed, ids=None, look=None):
-    """the width-independent shaping of the blocks (ids default to 1, 2, 3...: keyed randomness)"""
-    return E.shape_blocks(blocks, seed, ids if ids is not None else E.ordinal_ids(blocks), look)
+def shape(blocks, seed, ids=None, look=None, cache=None):
+    """the width-independent shaping of the blocks (ids default to 1, 2, 3...: keyed randomness); cache: E.Memo"""
+    return E.shape_blocks(blocks, seed, ids if ids is not None else E.ordinal_ids(blocks), look, cache)
 
 
 def layout(blocks, geo, xh_mm, seed, ids=None, look=None, shapes=None, final=True):
@@ -173,10 +173,25 @@ def item_risk(it):
 HEADER_KEY, RULES_KEY, LOOSE_KEY = 1 << 30, (1 << 30) + 1, (1 << 30) + 2
 
 
-def render(cols, geo, cfg, xh_mm, dpi, out_dir, prefix='page', placed=None, png_level=3):
-    """draw the pages; placed: a list that receives where every item went (page, column, mm box, line tilt, element
-    id).  The random draws at this stage (line tilts, rules, header) are keyed by element and line, by page and
-    column, and by page, so changing one element leaves the others as they were."""
+CHECK_DPI = 200          # qa.find_collisions draws at this resolution; a render at it checks itself
+
+
+def item_key(it, XH, colw, rs):
+    """what a drawn layout item looks like depends on: its block's shape key (E.shape_blocks with a cache), which
+    of the block's items it is, the size and column width, and the render seed; None if it cannot be kept"""
+    if it.ck is None or it.kind not in ('line', 'rule', 'display', 'fig'):
+        return None
+    return (it.ck, it.kind, it.li, round(XH, 9), round(colw, 9), rs)
+
+
+def draw_pages(cols, geo, cfg, xh_mm, dpi, placed=None, cache=None, check=None):
+    """draw the pages; yields one RGB array per page.  placed: a list that receives where every item went (page,
+    column, mm box, line tilt, element id).  The random draws at this stage (line tilts, rules, header) are keyed
+    by element and line, by page and column, and by page, so changing one element leaves the others as they were.
+    Every item is drawn on its own (E.Recorder) and placed at whole pixels, so it looks the same wherever it lands:
+    cache (an E.Memo) keeps the drawn items between renders (the editor's live server) and gives the same pixels
+    as drawing them again.  check: a list that receives the lines touching and ink past the column edges
+    (qa.find_collisions' findings), when dpi is CHECK_DPI."""
     PXMM = dpi / 25.4
     XH = xh_mm * PXMM
     colw, colh, colw_mm, colh_mm = geo.cols(xh_mm)
@@ -184,77 +199,179 @@ def render(cols, geo, cfg, xh_mm, dpi, out_dir, prefix='page', placed=None, png_
     npages = max(1, math.ceil(len(cols) / geo.NCOL))
     rs = int(cfg['render_seed'])
     hd = cfg.get('header') or {}
-    paths, saving = [], []
-    loose = 0
-    from concurrent.futures import ThreadPoolExecutor
-    pool = ThreadPoolExecutor(2)          # PNG encoding releases the GIL: save a page while drawing the next
+    loose = n = 0
+    checking = check is not None and dpi == CHECK_DPI
+    col = Collisions(geo, xh_mm, dpi, H) if checking else None
+    col_top = (geo.MT + geo.header_mm(xh_mm)) * PXMM
     for p in range(npages):
         cv = E.Canvas(W, H, XH)
-        top_px = geo.MT * PXMM
-        col_top = (geo.MT + geo.header_mm(xh_mm)) * PXMM
-        rule_y = top_px
-        E.keyed(rs, HEADER_KEY, p)
-        if geo.header:
-            base_y = top_px + 2.3 * XH
-            hsize = float(hd.get('size', 1.3))
-            if hd.get('text'):
-                hb = E.Box(0.0)
-                for k, wd in enumerate(hd['text'].split()):
-                    hb = E.hcat(hb, E.word_box(wd, hsize, True, E.C('header')), 0.6 if k else 0.0)
-                cv.draw_box(hb, geo.ML * PXMM, base_y)
-            if hd.get('page_numbers', True):
-                nb = E.word_box(str(p + 1), float(hd.get('number_size', 1.2)), False, E.C('header'))
-                cv.draw_box(nb, (geo.W - geo.MR) * PXMM - nb.w * XH, base_y)
-            rule_y = base_y + 0.95 * XH
-            r = E.Box()
-            r.items.append(E.hrule(0, (geo.W - geo.ML - geo.MR) * PXMM / XH, 0, 1.0, E.C('rule'), freehand=False))
-            cv.draw_box(r, geo.ML * PXMM, rule_y)
-        if cfg.get('column_rules', True):
-            for c in range(1, geo.NCOL):
-                E.keyed(rs, RULES_KEY, p, c)
-                xs = (column_x0(geo, c, colw_mm) - geo.GUT / 2) * PXMM
-                ys, xsj = E.slide((colh_mm + 1.0) * PXMM / XH, E.HAND['line_slide'], E.HAND['drift_len'])  # like hrule
-                sb = E.Box()
-                sb.items.append(E.stroke_item([(float(a), -float(b)) for a, b in zip(xsj, ys)], E.pen(), E.pen(),
-                                              E.C('rule')))
-                cv.draw_box(sb, xs, rule_y + 0.6 * XH)
+        dkey = None
+        if cache is not None:     # the page's header and column rules depend on these only
+            dkey = ('page', p, round(XH, 9), W, H, rs, repr(sorted(E.HAND.items())), json.dumps(E.STYLE, sort_keys=True,
+                    default=str), id(E.LIB), getattr(E.LIB, 'stamp', None), json.dumps(hd, sort_keys=True),
+                    bool(cfg.get('column_rules', True)), geo.ML, geo.MR, geo.MT, geo.MB, geo.GUT, geo.NCOL)
+        deco = cache.get(dkey) if dkey is not None else None
+        if deco is None:
+            rec = E.Recorder(XH)
+            page_decoration(rec, p, geo, cfg, xh_mm, PXMM, XH, colw_mm, colh_mm, rs, hd)
+            deco = rec.raster()
+            if dkey is not None:
+                cache.put(dkey, deco)
+        cv.paste(deco, 0, 0)
         for c in range(geo.NCOL):
             ci = p * geo.NCOL + c
             if ci >= len(cols):
                 continue
             x0 = column_x0(geo, c, colw_mm) * PXMM
+            ox = int(round(x0))
             for (y, it) in cols[ci]:
+                if it.kind == 'gap':
+                    continue
                 Y0 = col_top + y * XH
-                if it.kind in ('line', 'rule'):
-                    if it.bid is not None:
-                        E.keyed(rs, it.bid, it.li)
-                    else:
-                        E.keyed(rs, LOOSE_KEY, loose)
-                        loose += 1
-                bend = draw_item(cv, it, x0, Y0, XH, colw)
-                if placed is not None and it.kind != 'gap':
-                    rec = {'page': p + 1, 'col': c + 1, 'kind': it.kind, 'x_mm': round(x0 / PXMM, 3),
-                           'y_mm': round(Y0 / PXMM, 3), 'w_mm': round(colw_mm, 3),
-                           'h_mm': round(E.item_height(it) * xh_mm, 3)}
-                    if it.bid is not None:
-                        rec['id'], rec['li'] = it.bid, it.li
-                    if it.kind == 'fig':
-                        rec['file'] = it.file
-                    if bend is not None:
-                        rec['tilt'], rec['drift'] = bend
-                    if it.kind in ('line', 'display'):
-                        rec['parts'] = item_parts(it)
-                        rec['text'] = item_text(it)[:120]
-                        rec['src'], gen, rec['depth'], marks = item_risk(it)
-                        if gen:
-                            rec['gen'] = gen                   # drawn with image-generated or synthetic glyphs
-                            si = ''.join(c for c in gen if stand_in(c))
-                            if si:
-                                rec['standin'] = si            # ... and the writer has none of their own
-                        if marks:
-                            rec['marks'] = marks
-                    placed.append(rec)
-        img = cv.compose()
+                oy = int(round(Y0))
+                key = item_key(it, XH, colw, rs) if cache is not None else None
+                got = cache.get(key) if key is not None else None
+                if got is None:
+                    if it.kind in ('line', 'rule'):
+                        if it.bid is not None:
+                            E.keyed(rs, it.bid, it.li)
+                        else:
+                            E.keyed(rs, LOOSE_KEY, loose)
+                            loose += 1
+                    rec = E.Recorder(XH)
+                    bend = draw_item(rec, it, 0.0, 0.0, XH, colw)
+                    got = {'r': rec.raster(), 'bend': bend}
+                    if key is not None:
+                        cache.put(key, got)
+                cv.paste(got['r'], ox, oy)
+                if col is not None and it.kind in ('line', 'display'):
+                    if 'ink' not in got:
+                        got['ink'] = got['r'].ink()
+                    col.add(got['ink'], n, p + 1, c + 1, ox, oy, it)
+                if placed is not None:
+                    placed.append(place_record(it, got, p, c, ox, oy, PXMM, colw_mm, xh_mm))
+                n += 1                                       # the item's index in report.json 'items'
+        yield cv.compose()
+    if cache is not None:
+        cache.done()
+    if col is not None:
+        check.extend(col.issues)
+
+
+def page_decoration(cv, p, geo, cfg, xh_mm, PXMM, XH, colw_mm, colh_mm, rs, hd):
+    """the header of page p (text, page number, rule) and the hand-drawn lines between its columns"""
+    top_px = geo.MT * PXMM
+    rule_y = top_px
+    E.keyed(rs, HEADER_KEY, p)
+    if geo.header:
+        base_y = top_px + 2.3 * XH
+        hsize = float(hd.get('size', 1.3))
+        if hd.get('text'):
+            hb = E.Box(0.0)
+            for k, wd in enumerate(hd['text'].split()):
+                hb = E.hcat(hb, E.word_box(wd, hsize, True, E.C('header')), 0.6 if k else 0.0)
+            cv.draw_box(hb, geo.ML * PXMM, base_y)
+        if hd.get('page_numbers', True):
+            nb = E.word_box(str(p + 1), float(hd.get('number_size', 1.2)), False, E.C('header'))
+            cv.draw_box(nb, (geo.W - geo.MR) * PXMM - nb.w * XH, base_y)
+        rule_y = base_y + 0.95 * XH
+        r = E.Box()
+        r.items.append(E.hrule(0, (geo.W - geo.ML - geo.MR) * PXMM / XH, 0, 1.0, E.C('rule'), freehand=False))
+        cv.draw_box(r, geo.ML * PXMM, rule_y)
+    if cfg.get('column_rules', True):
+        for c in range(1, geo.NCOL):
+            E.keyed(rs, RULES_KEY, p, c)
+            xs = (column_x0(geo, c, colw_mm) - geo.GUT / 2) * PXMM
+            ys, xsj = E.slide((colh_mm + 1.0) * PXMM / XH, E.HAND['line_slide'], E.HAND['drift_len'])  # like hrule
+            sb = E.Box()
+            sb.items.append(E.stroke_item([(float(a), -float(b)) for a, b in zip(xsj, ys)], E.pen(), E.pen(),
+                                          E.C('rule')))
+            cv.draw_box(sb, xs, rule_y + 0.6 * XH)
+
+
+def place_record(it, got, p, c, ox, oy, PXMM, colw_mm, xh_mm):
+    """where an item went and what it holds (report.json items)"""
+    rec = {'page': p + 1, 'col': c + 1, 'kind': it.kind, 'x_mm': round(ox / PXMM, 3),
+           'y_mm': round(oy / PXMM, 3), 'w_mm': round(colw_mm, 3),
+           'h_mm': round(E.item_height(it) * xh_mm, 3)}
+    if it.bid is not None:
+        rec['id'], rec['li'] = it.bid, it.li
+    if it.kind == 'fig':
+        rec['file'] = it.file
+    if got['bend'] is not None:
+        rec['tilt'], rec['drift'] = got['bend']
+    if it.kind in ('line', 'display'):
+        if 'info' not in got:
+            src, gen, depth, marks = item_risk(it)
+            info = {'parts': item_parts(it), 'text': item_text(it)[:120], 'src': src, 'depth': depth}
+            if gen:
+                info['gen'] = gen                      # drawn with image-generated or synthetic glyphs
+                si = ''.join(ch for ch in gen if stand_in(ch))
+                if si:
+                    info['standin'] = si               # ... and the writer has none of their own
+            if marks:
+                info['marks'] = marks
+            got['info'] = info
+        rec.update(got['info'])
+    return rec
+
+
+class Collisions:
+    """qa.find_collisions from the drawn items themselves: lines whose ink touches the ink of the lines above
+    them in the same column, and ink past the column edges (same thresholds, at CHECK_DPI)"""
+
+    def __init__(self, geo, xh_mm, dpi, H):
+        self.geo, self.PXMM = geo, dpi / 25.4
+        self.XH = xh_mm * self.PXMM
+        self.colw, _, self.colw_mm, _ = geo.cols(xh_mm)
+        self.margin = int(2.5 * self.XH) + 4
+        self.edge = max(2, int(0.35 * self.PXMM))
+        self.H = H
+        self.strips, self.issues = {}, []
+
+    def add(self, ink, k, page, colno, ox, oy, it):
+        """ink: (x0, y0, mask) of item k (its index in report.json 'items') drawn with its origin at (ox, oy)"""
+        if ink is None:
+            return
+        X0, Y0, m = ink
+        key = (page, colno)
+        cx0 = int(round(column_x0(self.geo, colno - 1, self.colw_mm) * self.PXMM))
+        if key not in self.strips:
+            self.strips[key] = [np.zeros((self.H + 2 * self.margin, int(self.colw * self.XH) + 2 * self.margin + 2),
+                                         bool), None]
+        strip, above = self.strips[key]
+        text = item_text(it)[:120]
+        sx, sy = cx0 - self.margin, oy + Y0 + self.margin           # strip coordinates of the mask's corner
+        x0 = ox + X0 - sx
+        h, w = m.shape
+        a0, a1 = max(0, x0), min(strip.shape[1], x0 + w)
+        b0, b1 = max(0, sy), min(strip.shape[0], sy + h)
+        if a1 > a0 and b1 > b0:
+            sub = m[b0 - sy:b1 - sy, a0 - x0:a1 - x0]
+            ov = int((strip[b0:b1, a0:a1] & sub).sum())
+            if ov > 25:
+                self.issues.append({'kind': 'lines touch', 'item': k, 'page': page, 'col': colno, 'px': ov,
+                                    'text': text, 'above': above})
+            strip[b0:b1, a0:a1] |= sub
+        self.strips[key][1] = text
+        right = cx0 + int(self.colw * self.XH) + self.edge          # page x of the column's edges
+        left = cx0 - self.edge
+        cnt = m.sum(axis=0)
+        gx = ox + X0 + np.arange(w)
+        if cnt[gx >= right].sum() > 20:
+            self.issues.append({'kind': 'ink past the right column edge', 'item': k, 'page': page,
+                                'col': colno, 'text': text})
+        if cnt[gx < left].sum() > 20:
+            self.issues.append({'kind': 'ink past the left column edge', 'item': k, 'page': page,
+                                'col': colno, 'text': text})
+
+
+def render(cols, geo, cfg, xh_mm, dpi, out_dir, prefix='page', placed=None, png_level=3, cache=None, check=None):
+    """draw the pages (draw_pages) and save them as out_dir/{prefix}N.png; returns the paths"""
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(2)          # PNG encoding releases the GIL: save a page while drawing the next
+    paths, saving = [], []
+    for p, img in enumerate(draw_pages(cols, geo, cfg, xh_mm, dpi, placed, cache, check)):
         path = os.path.join(out_dir, f'{prefix}{p + 1}.png')
         saving.append(pool.submit(Image.fromarray(img).save, path, dpi=(dpi, dpi), compress_level=png_level))
         paths.append(path)
@@ -357,11 +474,12 @@ def write_pdf(paths, pdf_path, dpi):
     doc.save(pdf_path, garbage=1, deflate=True, deflate_images=True)
 
 
-def setup(args_cfg, library, figures, content_path, calibrated=True, edits=None, spans=None):
-    """load config, library and blocks; edits: an edits document (hwcs_edit.load_edits) whose 'hand' ops apply"""
+def setup(args_cfg, library, figures, content_path, calibrated=True, edits=None, spans=None, lib=None):
+    """load config, library and blocks; edits: an edits document (hwcs_edit.load_edits) whose 'hand' ops apply;
+    lib: the library already loaded (E.Lib of library)"""
     cfg = load_cfg(args_cfg)
     E.set_style(cfg)
-    E.set_library(E.Lib(library), calibrated=calibrated)     # applies LIB/style.json (writer's habits)
+    E.set_library(lib if lib is not None else E.Lib(library), calibrated=calibrated)   # + LIB/style.json habits
     neat = min(1.0, max(0.0, float(cfg.get('neat') or 0.0)))
     if neat:                                                    # tidier than measured: less size/height wobble
         for k in NEAT_KEYS:
@@ -382,19 +500,146 @@ class Sheet:
     """content + config + edits, ready to lay out: cfg, blocks, ids (element numbers), look (presentation edits),
     edits (the edits document), orphans (edits whose element no longer exists)"""
 
-    def __init__(self, cfg_path, library, figures, content_path, calibrated=True, ids_path=None, edits_path=None):
+    def __init__(self, cfg_path, library, figures, content_path, calibrated=True, ids_path=None, edits_path=None,
+                 lib=None):
         self.edits = HE.load_edits(edits_path)
-        self.cfg, self.blocks = setup(cfg_path, library, figures, content_path, calibrated, self.edits)
+        self.cfg, self.blocks = setup(cfg_path, library, figures, content_path, calibrated, self.edits, lib=lib)
+        self.paths = {'content': content_path, 'library': library, 'config': cfg_path, 'figures': figures,
+                      'ids': ids_path, 'edits': edits_path}
+        self.calibrated = calibrated
         self.ids = HE.assign_ids(self.blocks, ids_path)
         self.look = HE.look_for(self.edits, self.ids)
         self.orphans = HE.orphans(self.edits, self.ids)
         self.geo = Geometry(self.cfg)
 
-    def shape(self):
-        return shape(self.blocks, self.cfg['seed'], self.ids, self.look)
+    def shape(self, cache=None):
+        return shape(self.blocks, self.cfg['seed'], self.ids, self.look, cache)
 
     def layout(self, xh, shapes=None, final=True):
         return layout(self.blocks, self.geo, xh, self.cfg['seed'], self.ids, self.look, shapes, final)
+
+
+def make(sh, out_dir, dpi, xh=None, png_level=3, pdf=True, log=print, shape_cache=None, item_cache=None,
+         images=None, defer=None):
+    """lay out and draw a Sheet: out_dir/page*.png, sheet.pdf and report.json; returns the report.  xh: a fixed
+    x-height (else the locked one, else the fit).  shape_cache, item_cache: E.Memo's kept between renders
+    (Session).  images: a list that receives the pages as RGB arrays.  defer: a list that receives a function
+    writing the files, to call later (the live editor answers first); without it they are written now."""
+    t0 = time.time()
+    os.makedirs(out_dir, exist_ok=True)
+    cfg, blocks, geo, P = sh.cfg, sh.blocks, sh.geo, sh.paths
+    hand_src = 'defaults (--uncalibrated)' if not sh.calibrated else (
+        'calibrated (LIB/style.json)' if E.LIB.hand else 'defaults (no LIB/style.json - see calibrate.py)')
+    log('handwriting habits: ' + hand_src)
+    n_edits = len(sh.edits['edits'])
+    if n_edits:
+        log(f'edits: {n_edits} from {P["edits"]}')
+    for op in sh.orphans:
+        log('ORPHANED EDIT (its element no longer exists; not applied): ' + json.dumps(op, ensure_ascii=False))
+    E.reset_warnings()
+    t1 = time.time()
+    shapes = sh.shape(shape_cache)
+    locked = HE.locked_xh(sh.edits)
+    fixed = bool(xh)
+    if fixed:
+        pass
+    elif locked:
+        xh = locked
+        log(f'handwriting size locked by the edits: x-height {xh:.4f} mm (hwcs.py edit --unlock fits again)')
+    else:
+        log('fitting handwriting size...')
+        xh = fit(blocks, geo, cfg, log=log, ids=sh.ids, look=sh.look, shapes=shapes)
+    cols, used = sh.layout(xh, shapes=shapes)
+    t_layout = time.time() - t1
+    log(f'x-height {xh:.4f} mm, {len(cols)} columns (target {cfg["pages"]}x{geo.NCOL}), last column {used:.0%} full')
+    placed, check = [], []
+    t1 = time.time()
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(2)          # PNG encoding releases the GIL: save a page while drawing the next
+    paths, saving, later = [], [], []
+    for p, img in enumerate(draw_pages(cols, geo, cfg, xh, dpi, placed, item_cache, check)):
+        path = os.path.join(out_dir, f'page{p + 1}.png')
+        save = (lambda im, pa: lambda: Image.fromarray(im).save(pa, dpi=(dpi, dpi), compress_level=png_level))(img, path)
+        if defer is None:
+            saving.append(pool.submit(save))
+        else:
+            later.append(save)
+        paths.append(path)
+        if images is not None:
+            images.append(img)
+    for f in saving:
+        f.result()
+    t_render = time.time() - t1
+    t_pdf = 0.0
+    ab = lambda f: os.path.abspath(f) if f else None   # noqa: E731
+    report = {'xh_mm': xh, 'xh_locked': bool(locked and not fixed), 'dpi': dpi, 'columns_used': len(cols),
+              'columns_target': int(cfg['pages']) * geo.NCOL,
+              'last_column_fill': round(used, 3), 'pages': paths,
+              'pdf': os.path.join(out_dir, 'sheet.pdf') if pdf else None,
+              'content': ab(P['content']), 'library': ab(P['library']), 'config': ab(P['config']),
+              'figures': [os.path.abspath(f) for f in P['figures'] or []], 'ids': ab(P['ids']),
+              'edits': ab(P['edits']), 'orphans': sh.orphans,
+              'habits': hand_src, 'uncalibrated': not sh.calibrated,
+              'warnings': {k: dict(v) for k, v in E.WARN.items()},
+              'paper': cfg['paper'], 'orientation': cfg.get('orientation', 'landscape'),
+              'page_mm': [geo.W, geo.H], 'seconds': {'layout': round(t_layout, 2), 'render': round(t_render, 2),
+                                                     'pdf': round(t_pdf, 2)},
+              'items': placed, 'elements': HE.elements(blocks, sh.ids, placed)}
+    if dpi == CHECK_DPI:
+        report['collisions'] = check            # qa.py check reads these instead of drawing every line again
+
+    def write():
+        for f in [pool.submit(fn) for fn in later]:
+            f.result()
+        pool.shutdown()
+        t = time.time()
+        if pdf:
+            write_pdf(paths, os.path.join(out_dir, 'sheet.pdf'), dpi)
+        report['seconds']['pdf'] = round(time.time() - t, 2)
+        json.dump(report, open(os.path.join(out_dir, 'report.json'), 'w', encoding='utf-8'), ensure_ascii=False,
+                  indent=1)
+    if defer is None:
+        write()
+    else:
+        defer.append(write)
+    w = report['warnings']
+    if w['missing']:
+        log('MISSING GLYPHS (rendered as blanks): ' + ''.join(sorted(w['missing'])))
+    if w['synth_used']:
+        log('synthetic fallback glyphs used: ' + ''.join(sorted(w['synth_used'])))
+    if w['unknown_cmd']:
+        log('unknown LaTeX commands: ' + ', '.join(sorted(w['unknown_cmd'])))
+    if len(cols) > int(cfg['pages']) * geo.NCOL:
+        log(f'WARNING: content overflows to {len(cols)} columns ({math.ceil(len(cols) / geo.NCOL)} pages)'
+            + (' - the size is locked: hwcs.py edit --unlock fits it again' if report['xh_locked'] else ''))
+    log('wrote ' + ', '.join(paths) + f' ({time.time() - t0:.0f}s)')
+    return report
+
+
+class Session:
+    """a work folder's sheet kept in memory between renders (the editor's live server): the loaded library, the
+    shapes of the blocks and the drawn items.  A change to one element then shapes and draws only that element;
+    the rest is placed again as it was drawn (the same pixels as a render from scratch)."""
+
+    def __init__(self):
+        self.lib, self.lib_key = None, None
+        self.shapes, self.items = E.Memo(), E.Memo()
+
+    def library(self, path):
+        stamp = lambda f: os.path.getmtime(f) if os.path.exists(f) else 0   # noqa: E731
+        key = (os.path.abspath(path), stamp(os.path.join(path, 'index.json')), stamp(os.path.join(path, 'style.json')))
+        if key != self.lib_key:
+            self.lib, self.lib_key = E.Lib(path), key
+            self.lib.stamp = key
+            self.shapes, self.items = E.Memo(), E.Memo()
+        return self.lib
+
+    def sheet(self, cfg_path, library, figures, content, calibrated=True, ids_path=None, edits_path=None):
+        return Sheet(cfg_path, library, figures, content, calibrated, ids_path, edits_path, lib=self.library(library))
+
+    def make(self, sh, out_dir, dpi=CHECK_DPI, log=print, images=None, defer=None):
+        return make(sh, out_dir, dpi, png_level=1, log=log, shape_cache=self.shapes, item_cache=self.items,
+                    images=images, defer=defer)
 
 
 def main():
@@ -415,71 +660,11 @@ def main():
     ap.add_argument('--png-level', type=int, help='PNG compression 0-9 (default 1 for --preview, 3 otherwise: smaller and faster than 6; '
                                                   'the PDF embeds the same data)')
     a = ap.parse_args()
-    t0 = time.time()
-    os.makedirs(a.out, exist_ok=True)
     sh = Sheet(a.config, a.library, a.figures, a.content, calibrated=not a.uncalibrated, ids_path=a.ids,
                edits_path=a.edits)
-    cfg, blocks, geo = sh.cfg, sh.blocks, sh.geo
-    hand_src = 'defaults (--uncalibrated)' if a.uncalibrated else (
-        'calibrated (LIB/style.json)' if E.LIB.hand else 'defaults (no LIB/style.json - see calibrate.py)')
-    print('handwriting habits:', hand_src)
-    n_edits = len(sh.edits['edits'])
-    if n_edits:
-        print(f'edits: {n_edits} from {a.edits}')
-    for op in sh.orphans:
-        print('ORPHANED EDIT (its element no longer exists; not applied):', json.dumps(op, ensure_ascii=False))
-    E.reset_warnings()
-    t1 = time.time()
-    shapes = sh.shape()
-    locked = HE.locked_xh(sh.edits)
-    if a.xh:
-        xh = a.xh
-    elif locked:
-        xh = locked
-        print(f'handwriting size locked by the edits: x-height {xh:.4f} mm (hwcs.py edit --unlock fits again)')
-    else:
-        print('fitting handwriting size...')
-        xh = fit(blocks, geo, cfg, ids=sh.ids, look=sh.look, shapes=shapes)
-    cols, used = sh.layout(xh, shapes=shapes)
-    t_layout = time.time() - t1
     dpi = 200 if a.preview else a.dpi
     level = a.png_level if a.png_level is not None else (1 if a.preview else 3)
-    print(f'x-height {xh:.4f} mm, {len(cols)} columns (target {cfg["pages"]}x{geo.NCOL}), last column {used:.0%} full')
-    placed = []
-    t1 = time.time()
-    paths = render(cols, geo, cfg, xh, dpi, a.out, placed=placed, png_level=level)
-    t_render = time.time() - t1
-    t1 = time.time()
-    if not a.no_pdf:
-        write_pdf(paths, os.path.join(a.out, 'sheet.pdf'), dpi)
-    t_pdf = time.time() - t1
-    report = {'xh_mm': xh, 'xh_locked': bool(locked and not a.xh), 'dpi': dpi, 'columns_used': len(cols),
-              'columns_target': int(cfg['pages']) * geo.NCOL,
-              'last_column_fill': round(used, 3), 'pages': paths,
-              'pdf': None if a.no_pdf else os.path.join(a.out, 'sheet.pdf'),
-              'content': os.path.abspath(a.content), 'library': os.path.abspath(a.library),
-              'config': os.path.abspath(a.config) if a.config else None,
-              'figures': [os.path.abspath(f) for f in a.figures],
-              'ids': os.path.abspath(a.ids) if a.ids else None,
-              'edits': os.path.abspath(a.edits) if a.edits else None, 'orphans': sh.orphans,
-              'habits': hand_src, 'uncalibrated': bool(a.uncalibrated),
-              'warnings': {k: dict(v) for k, v in E.WARN.items()},
-              'paper': cfg['paper'], 'orientation': cfg.get('orientation', 'landscape'),
-              'page_mm': [geo.W, geo.H], 'seconds': {'layout': round(t_layout, 2), 'render': round(t_render, 2),
-                                                     'pdf': round(t_pdf, 2)},
-              'items': placed, 'elements': HE.elements(blocks, sh.ids, placed)}
-    json.dump(report, open(os.path.join(a.out, 'report.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
-    w = report['warnings']
-    if w['missing']:
-        print('MISSING GLYPHS (rendered as blanks):', ''.join(sorted(w['missing'])))
-    if w['synth_used']:
-        print('synthetic fallback glyphs used:', ''.join(sorted(w['synth_used'])))
-    if w['unknown_cmd']:
-        print('unknown LaTeX commands:', ', '.join(sorted(w['unknown_cmd'])))
-    if len(cols) > int(cfg['pages']) * geo.NCOL:
-        print(f'WARNING: content overflows to {len(cols)} columns ({math.ceil(len(cols) / geo.NCOL)} pages)'
-              + (' - the size is locked: hwcs.py edit --unlock fits it again' if report['xh_locked'] else ''))
-    print('wrote', ', '.join(paths), f'({time.time() - t0:.0f}s)')
+    make(sh, a.out, dpi, xh=a.xh, png_level=level, pdf=not a.no_pdf)
 
 
 if __name__ == '__main__':

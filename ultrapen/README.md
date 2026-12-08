@@ -24,7 +24,8 @@ The graphical editor (`hwcs.py editor`) is one HTML page that works offline in a
 works with every row above: the agent sends you `editor.html`, you click the places to change, and
 paste the short code it gives you back into the chat. When the agent runs on your own computer
 (Claude Code, Codex CLI or app, WorkBuddy), `hwcs.py editor --serve` also applies the changes and
-re-renders live in the page.
+re-renders live in the page. What every control and writing-habit slider means, with example
+pictures (in Chinese and English): [references/habits.md](references/habits.md).
 
 | Where the agent runs | Editor |
 |---|---|
@@ -69,6 +70,7 @@ you a before | after picture. Each change can be undone, and the rest of the she
 - `SKILL.md`: the workflow the agent follows. Start here.
 - `scripts/hwcs.py`: one command per stage (start, ingest, supplement, render, status); it runs the scripts below in order and says what comes next. `elements` and `edit` change a rendered sheet (see `references/edits.md`).
 - `scripts/editor.py` and `assets/editor_template.html`: the graphical editor (offline page; live mode with a local server).
+- `references/habits.md`: what every editor control and writing habit means, with example pictures (Chinese and English); `scripts/hwcs_habits.py` holds the names and explanations the editor shows.
 - `scripts/render_sheet.py`: fits the size and renders the PNG pages and a lossless PDF (the PDF holds exactly the PNG pixels).
 - `scripts/plan_template.py`: makes the handwriting template for a sheet on A4 or Letter (inventory, copies per character, sentences and formulas from the sheet, dry run of the layout).
 - `scripts/extract_template.py`: reads a filled template from a scan, photo or tablet export and builds the glyph library automatically (the sentence and formula pages go to calibration), then runs the library check.

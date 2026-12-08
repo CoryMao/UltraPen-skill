@@ -191,7 +191,8 @@ airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.
      hwcs/out/report.json "<words>"` or `qa.py math --library hwcs/lib "<latex>"`);
    - a letter too high, low, big or small: `libtool.py adjust hwcs/lib <id> --up/--scale` (step 4);
    - wrong text: edit `content.md`; a display too wide: split it;
-   - a habit that looks off on the sheet: override it in `config.json` -> `"hand"`;
+   - a habit that looks off on the sheet: override it in `config.json` -> `"hand"` (which habit does
+     what, with pictures: [references/habits.md](references/habits.md));
    - letters that bounce in size or height more than the user wants (their own natural lines may
      wobble a lot): `config.json` -> `"neat": 0.5` (0 as measured, 1 none).
    - strokes: every glyph is drawn with the writer's one pen width whatever its size (`"pen":
@@ -226,8 +227,11 @@ block or word anew, glyph variant, text, move, delete, insert, habits, size lock
 `HWCS1:...` or downloads a file. Apply it with `$H edit --import "CODE"` (or the file), then step 3.
 When you run on the user's own computer (Claude Code, Codex CLI/app, WorkBuddy), `$H editor --serve
 --open` serves the page at `http://127.0.0.1:8765/` and applies and re-renders live; it runs until
-stopped, so start it in the background or ask the user to run it in their terminal. In a cloud
+stopped, so start it in the background or ask the user to run it in their terminal. Live changes
+leave 200-dpi previews in `out/`: when the user is done, run `$H render` for the final pages. In a cloud
 chat, use the offline page. The page shows pictures of their glyphs: it is as personal as the library.
+When the user asks what a control or a habit means ("what is word_dy?"), answer from
+[references/habits.md](references/habits.md) and send its example picture.
 
 ## 9. Deliver
 

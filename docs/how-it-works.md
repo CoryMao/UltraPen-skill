@@ -123,7 +123,13 @@ after.
 
 The graphical editor (`hwcs.py editor`) is one offline HTML page: hover to see numbers, click to pick
 changes, and copy a short code back to the agent. When the agent runs on your computer,
-`hwcs.py editor --serve` applies the changes and re-renders live on `127.0.0.1`.
+`hwcs.py editor --serve` applies the changes and re-renders live on `127.0.0.1`. The live server keeps
+the sheet in memory: every block's shape is stored under a key of everything it depends on (its text,
+the edits that reach it, the habits, the library), and every drawn line is kept and pasted at whole
+pixels, so a change to one element shapes and draws only that element (about 0.3 s instead of 6 s;
+the result equals a render from scratch, pixel for pixel). A change the sheet cannot be drawn with is
+taken back. The live pages are 200-dpi previews; `hwcs.py render` makes the final pages. Every slider
+and habit is explained, with pictures, in `ultrapen/references/habits.md`.
 
 ## Privacy
 

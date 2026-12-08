@@ -13,7 +13,17 @@
 4. the fit with the shaping done once gives the same x-height and pixels as reshaping on every try;
 5. composing in integers equals the float blend for one colour (and differs by at most 1 where colours overlap);
 6. the graphical editor: the page is self-contained (no network address), its codes round-trip, hwcs.py edit
-   --import applies them, and the live server refuses requests without the page's token and applies those with it.
+   --import applies them, and the live server refuses requests without the page's token and applies those with it;
+7. every writing habit has a Chinese and English name and explanation (hwcs_habits), the editor carries them for
+   its sliders, and references/habits.md lists every habit (its table is the generated one) with a picture per slider;
+8. the live editor's memory (render_sheet.Session): after each kind of edit a render from memory gives the same
+   pixels and report as one from scratch, a change to one element shapes only that element again, and a 200-dpi
+   render finds the same touching lines as qa.find_collisions;
+9. fixes from a review of the editor: a batch is checked op by op (a text op can bring the word a later reroll
+   names; an op on an element deleted earlier in the batch is refused and nothing changes), a word with a
+   backslash escape can be drawn anew, space and habit edits merge instead of piling up, space below takes a
+   fraction, a formula cut short
+   draws, and a live change the sheet cannot be drawn with is taken back (files, history and memory as before).
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile
 import numpy as np
@@ -184,7 +194,9 @@ def main():
     ok(changed_variant >= 1, 'forcing a variant changes the block')
     # a formula line drawn anew may change its height: what follows moves, but only moves
     r = render(tmp, 'e_formula_line', edits={'xh_mm': xh, 'edits': [{'op': 'reroll', 'id': disp, 'line': 2}]})
-    moved = [e['id'] for e, f in zip(base['elements'], r['elements']) if e['places'] != f['places']]
+    pos = lambda rep: {(i.get('id'), i.get('li')): (i['page'], i['col'], i['x_mm'], i['y_mm']) for i in rep['items']}  # noqa: E731
+    pa, pb = pos(base), pos(r)
+    moved = sorted({k[0] for k in pa if pa[k] != pb.get(k)})       # lines are placed at whole pixels: some move
     ch, out = total_changed(base, r), changed_outside(base, r, [disp] + moved)
     ok(ch > 0 and out == 0, f'one formula line anew: {ch} pixels changed, {out} outside #{disp} and the '
                             f'{len(moved)} element(s) that moved')
@@ -353,12 +365,164 @@ def main():
                                                           headers={'X-HWCS-Token': live['token']}), timeout=120)
         res = json.loads(r.read().decode('utf-8'))
         d = json.load(open(os.path.join(work, 'edits.json'), encoding='utf-8'))
+        rp = os.path.join(work, 'out', 'report.json')
+        for _ in range(100):                      # the files are written just after the answer
+            if os.path.getmtime(rp) > os.path.getmtime(os.path.join(work, 'out', 'editor.html')):
+                break
+            time.sleep(0.1)
         ok(res['ok'] and {'op': 'color', 'id': ids2[2], 'color': 'red'} in d['edits'] and
-           os.path.getmtime(os.path.join(work, 'out', 'report.json')) > os.path.getmtime(os.path.join(work, 'out', 'editor.html')),
+           os.path.getmtime(rp) > os.path.getmtime(os.path.join(work, 'out', 'editor.html')),
            'the server applies the changes and re-renders')
+        dd = res.get('data') or {}
+        ok(len(dd.get('pages', [])) == len(live['pages']) and dd['pages'][0]['src'].startswith('data:image/jpeg') and
+           {'op': 'color', 'id': ids2[2], 'color': 'red'} in dd['edits'],
+           'the answer holds the new pages and edits (the page updates without reloading)')
+        body = json.dumps({'set': {'word_space': 1.2}}).encode()
+        r = urllib.request.urlopen(urllib.request.Request(url + 'api/preview', data=body, method='POST',
+                                                          headers={'X-HWCS-Token': live['token']}), timeout=60)
+        pv = json.loads(r.read().decode('utf-8'))
+        ok(pv['ok'] and [i['label'] for i in pv['images']] == ['now', 'new'] and
+           pv['images'][0]['src'] != pv['images'][1]['src'], 'a habit preview shows one element now and changed')
+        ok(dd.get('rev') and dd['rev'] != live['rev'] and dd.get('dpi') == 200 and live['title'] == 'Test',
+           'the page data says which sheet state it shows (rev), at what dpi, under the header as title')
+        fav = urllib.request.urlopen(url + 'favicon.ico', timeout=30)
+        ok(fav.status == 204, 'favicon.ico: an empty answer, not a 404')
+        for _ in range(3):                        # a browser closing the tab while the page is being sent
+            with socket.create_connection(('127.0.0.1', port)) as so:
+                so.sendall(b'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+                so.recv(10)
+        time.sleep(1.0)
     finally:
         srv.terminate()
-        srv.wait()
+        srv_out = srv.communicate()[0]
+    ok('Traceback' not in srv_out and 'BrokenPipe' not in srv_out, 'closed connections print nothing')
+    ok(ED.sheet_title(work, {'header': {'text': ''}}) not in ('hwcs', '') and
+       ED.sheet_title(work, {'header': {'text': 'Stats'}}) == 'Stats', 'the title without a header is not "hwcs"')
+
+    print('7. parameter explanations')
+    import hwcs_engine as E, hwcs_habits as HB
+    groups = {g for g, _, _ in HB.GROUPS}
+    ok(set(HB.HABITS) == set(E.DEFAULT_HAND),
+       f'every habit is explained (missing {sorted(set(E.DEFAULT_HAND) - set(HB.HABITS))}, '
+       f'unknown {sorted(set(HB.HABITS) - set(E.DEFAULT_HAND))})')
+    ok(all(v[0] in groups and all(x.strip() for x in v[1:]) for v in HB.HABITS.values()),
+       'each has a group, names and explanations in both languages')
+    keys = [k for k, *_ in ED.HAND_KEYS]
+    ok(all(k in data['hand_info'] and data['hand_info'][k]['zh'] == HB.name(k, 'zh') and data['hand_info'][k]['zh_desc']
+           for k in keys), 'the editor page carries the names and explanations of its sliders')
+    doc = open(os.path.join(SKILL, 'references', 'habits.md'), encoding='utf-8').read()
+    ok(HB.table() in doc, 'habits.md holds the generated table (python3 scripts/hwcs_habits.py)')
+    ok(all(f'images/habits/{k}.png' in doc and os.path.exists(os.path.join(SKILL, 'references', 'images', 'habits',
+                                                                           f'{k}.png')) for k in keys),
+       'habits.md shows a picture for every slider')
+
+    print('8. the live editor keeps the sheet in memory')
+    ses = RS.Session()
+    cfgp, libp = os.path.join(tmp, 'config.json'), os.path.join(tmp, 'lib')
+    ep = os.path.join(tmp, 'live_edits.json')
+    ids_ = [e['id'] for e in base['elements']]
+    steps = [('start', None), ('colour', {'op': 'color', 'id': ids_[2], 'color': 'red'}),
+             ('one word anew', {'op': 'reroll', 'id': sorting, 'word': 'queue'}),
+             ('space', {'op': 'space', 'id': ids_[4], 'before': 1.0}), ('size', {'op': 'size', 'id': ids_[5], 'scale': 1.3}),
+             ('break', {'op': 'break', 'id': ids_[6], 'before': 'column'}),
+             ('colour by kind', {'op': 'color', 'kind': 'subsec', 'color': 'teal'}),
+             ('habit', {'op': 'hand', 'set': {'word_space': 0.5}})]
+    doc = {'xh_mm': xh, 'edits': []}
+    quiet = lambda *_: None   # noqa: E731
+    for name, op in steps:
+        if op:
+            doc['edits'].append(op)
+        json.dump(doc, open(ep, 'w'))
+        ia, ib = [], []
+        ses.shapes.misses = 0
+        ra = ses.make(ses.sheet(cfgp, libp, [], os.path.join(tmp, 'content.md'), edits_path=ep),
+                      os.path.join(tmp, 'live_a'), log=quiet, images=ia)
+        miss = ses.shapes.misses
+        rb = RS.make(RS.Sheet(cfgp, libp, [], os.path.join(tmp, 'content.md'), edits_path=ep),
+                     os.path.join(tmp, 'live_b'), 200, png_level=1, log=quiet, images=ib)
+        same = len(ia) == len(ib) and all(np.array_equal(x, y) for x, y in zip(ia, ib)) and \
+            all(ra[k] == rb[k] for k in ('items', 'elements', 'collisions', 'warnings'))
+        expect = {'colour': 1, 'one word anew': 1, 'space': 0, 'size': 1, 'break': 0}.get(name)
+        ok(same and (expect is None or miss == expect),
+           f'{name}: from memory = from scratch' + (f', {miss} element(s) shaped again' if expect is not None else ''))
+    doc['edits'] = [{'op': 'space', 'id': i, 'before': -1.8} for i in ids_[1:8]]
+    json.dump(doc, open(ep, 'w'))
+    rc = RS.make(RS.Sheet(cfgp, libp, [], os.path.join(tmp, 'content.md'), edits_path=ep), os.path.join(tmp, 'live_c'),
+                 200, png_level=1, log=quiet)
+    import qa
+    fc = qa.find_collisions(rc)
+    ok(rc['collisions'] and [(i['kind'], i['item'], i.get('px')) for i in rc['collisions']] ==
+       [(i['kind'], i['item'], i.get('px')) for i in fc],
+       f"the render's own check = qa.find_collisions ({len(fc)} lines touching)")
+
+    print('9. fixes from the editor review')
+    rep9 = json.load(open(os.path.join(work, 'out', 'report.json'), encoding='utf-8'))
+    ids9 = [e['id'] for e in rep9['elements'] if e['kind'] == 'para']
+    hist = os.path.join(work, 'history')
+
+    def state():
+        return (open(os.path.join(work, 'content.md'), encoding='utf-8').read(),
+                open(os.path.join(work, 'edits.json'), encoding='utf-8').read(),
+                open(os.path.join(work, 'ids.json'), encoding='utf-8').read(), sorted(os.listdir(hist)))
+    s0 = state()
+    r = run(H + ['edit', json.dumps({'op': 'text', 'id': ids9[0], 'set': 'Zebra crossings and words.'}),
+                 json.dumps({'op': 'reroll', 'id': ids9[0], 'word': 'Zebra'})], check=False)
+    ok(r.returncode == 0 and 'Zebra' in open(os.path.join(work, 'content.md'), encoding='utf-8').read(),
+       'a reroll of a word the text op before it brings is accepted')
+    run(H + ['edit', '--undo'])
+    ok(state() == s0, '(undone)')
+    r = run(H + ['edit', json.dumps({'op': 'delete', 'id': ids9[1]}), json.dumps({'op': 'color', 'id': ids9[1], 'color': 'red'})],
+            check=False)
+    ok(r.returncode != 0 and 'no element' in r.stdout + r.stderr and state() == s0,
+       'an edit of an element deleted earlier in the batch is refused, and nothing changes')
+    run(H + ['edit', json.dumps({'op': 'insert', 'after': ids9[1], 'markup': 'Price \\$5 for a\\*b and **bold** $x^2$ words.'})])
+    blocks = E.parse_blocks(open(os.path.join(work, 'content.md'), encoding='utf-8').read())
+    bids = HE.assign_ids(blocks, os.path.join(work, 'ids.json'))
+    new = max(i for i in bids if i is not None)
+    words = HE.block_words(blocks[bids.index(new)])
+    r = run(H + ['edit'] + [json.dumps({'op': 'reroll', 'id': new, 'word': w}) for w in words], check=False)
+    look = HE.look_for(HE.load_edits(os.path.join(work, 'edits.json')), bids)
+    ok(r.returncode == 0 and 'a*b' in words and 'x^2' in words and look.word_salt(new)('a*b', 1) == 1,
+       f'every word as the sheet writes it can be drawn anew, escapes too ({" ".join(words)})')
+    run(H + ['edit', json.dumps({'op': 'space', 'id': ids9[0], 'before': 2}), json.dumps({'op': 'hand', 'set': {'slant': 0.1}})])
+    run(H + ['edit', json.dumps({'op': 'space', 'id': ids9[0], 'after': 1}), json.dumps({'op': 'hand', 'set': {'word_space': 0.6}})])
+    run(H + ['edit', json.dumps({'op': 'hand', 'set': {'slant': 0.05}})])
+    ed = json.load(open(os.path.join(work, 'edits.json'), encoding='utf-8'))['edits']
+    sp = [o for o in ed if o['op'] == 'space' and o['id'] == ids9[0]]
+    hd = [o for o in ed if o['op'] == 'hand']
+    ok(len(sp) == 1 and sp[0].get('before') == 2 and sp[0].get('after') == 1 and len(hd) == 1 and
+       hd[0]['set'] == {'slant': 0.05, 'word_space': 0.6}, 'space and habit edits merge into one each')
+    r = run(H + ['edit', json.dumps({'op': 'space', 'id': ids9[0], 'after': 0.6})], check=False)
+    lst = run(H + ['edit', '--list']).stdout
+    ok(r.returncode == 0 and 'ORPHANED' not in lst, 'space below an element takes a fraction (it is a length, not a number)')
+    st9 = E.St(1.0, False, False, 0, (0, 0, 0))
+    try:
+        for src in (r'\frac{a', r'\sqrt{', r'x^{2', r'\frac'):
+            E.math_atoms(src, st9)
+        cut = True
+    except Exception as e:          # noqa: BLE001
+        cut = repr(e)
+    ok(cut is True, f'a formula cut short draws what it has ({cut})')
+    live = ED.Live(work, 'tok', log=quiet)
+    with live.lock:
+        live.render()
+    s1 = state()
+    real, calls = live.ses.make, []
+
+    def boom(*args, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise AttributeError('a drawing bug')
+        return real(*args, **kw)
+    live.ses.make = boom
+    okk, log, dat = live.edit(import_=json.dumps({'ops': [{'op': 'color', 'id': ids9[0], 'color': 'red'},
+                                                         {'op': 'text', 'id': ids9[1], 'set': 'Other words.'}]}))
+    ok(not okk and dat is None and 'taken back' in log and 'a drawing bug' in log and state() == s1 and len(calls) == 2,
+       'live: a change the sheet cannot be drawn with is taken back (files and history as before, drawn again)')
+    okk, log, dat = live.edit(import_=json.dumps({'ops': [{'op': 'color', 'id': ids9[0], 'color': 'red'}]}))
+    ok(okk and dat and live.changed, 'live: the next change works')
+    if live.writer is not None:
+        live.writer.join()
 
     print('files in', tmp)
     if fails:

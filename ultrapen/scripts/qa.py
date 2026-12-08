@@ -352,7 +352,7 @@ def cmd_check(a):
         notes.append(f"small handwriting: x-height {rep['xh_mm']:.2f} mm (fine pens only)")
     if rep.get('uncalibrated') or 'defaults' in rep.get('habits', ''):
         notes.append('spacing and math layout use the defaults (no style.json): ' + rep.get('habits', ''))
-    issues = find_collisions(rep)
+    issues = rep['collisions'] if rep.get('collisions') is not None else find_collisions(rep)   # a 200-dpi render
     for i in issues:
         problems.append(f"page {i['page']} col {i['col']}: {i['kind']}: {i['text'][:60]}")
     state, left = library_status(rep)

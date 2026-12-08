@@ -54,9 +54,14 @@ glyph as it was; elements after a block that grew or shrank move, but keep their
 | `figure` | `id`, `width` | figure width as a fraction of the column (0.05-1) |
 | `reroll` | `id` [, `word` [, `nth`]] or `id`, `line` | draw the element anew; or only one word (`nth`: which occurrence, 1-based; default every occurrence); or one line of a formula (`line`, 1-based). Repeat to draw again |
 | `variant` | `char`, `glyph` [, `id`] | use this library variant (its glyph id, see `libtool.py contact`) for a character, in one element or everywhere |
-| `hand` | `set`: `{habit: value}` | global writing habits, same keys as `config.json` `"hand"` (e.g. `word_space`, `letter_space`, `slant`, `line_tilt`) |
+| `hand` | `set`: `{habit: value}` | global writing habits, same keys as `config.json` `"hand"` (e.g. `word_space`, `letter_space`, `slant`, `line_tilt`; all of them, with what they do: [habits.md](habits.md)) |
 
-A new op of the same kind on the same target replaces the old one (`reroll` accumulates).
+A new op of the same kind on the same target replaces the old one (`reroll` accumulates). `space`
+and `hand` merge: `{"before": 2}` then `{"after": 1}` on one element keep both, and all `hand` ops
+fold into one (later values win). A batch is checked op by op against the sheet as the ops before
+it leave it (a `text` op can bring the word a later `reroll` names; nothing refers to a deleted
+element); if any op fails, nothing is changed. `word` is a word as the sheet writes it: markup and
+backslash escapes resolved (`a\*b` is the word `a*b`), an inline formula is one word.
 
 ## Content ops (rewrite `content.md`)
 
@@ -108,8 +113,13 @@ file holding either. The text box of an element sends `{"op": "text", "id": N, "
 whole new text of the element, without its marker (formula lines keep their `$$`).
 
 `$H editor --serve [--port 8765] [--open]` is the live mode, for an agent on the user's own
-computer: a server on 127.0.0.1 only, whose page sends the changes to `edit --import` and
-`render --preview` and reloads. Requests must carry the page's token.
+computer: a server on 127.0.0.1 only that applies the page's changes like `edit --import` (same
+checks, same undo history) and keeps the sheet in memory, so a change to one element shows in
+about half a second and a habit change in one or two; the habit sliders preview one element while
+dragging. `out/` (pages, `sheet.pdf`, `report.json`) is updated after each change, at 200 dpi: run
+`$H render` for the final pages when the user is done (the server says so when it stops). No
+`compare.png` (the user sees the page). A change the sheet cannot be drawn with is taken back (undo)
+and the page says why. Requests must carry the page's token.
 
 ## Files
 

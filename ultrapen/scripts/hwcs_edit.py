@@ -45,6 +45,31 @@ def block_sig(b):
     return None
 
 
+def block_words(b):
+    """the words of an element as a reroll op names them ("word"), in order, without repeats: the same split the
+    engine makes (markup and backslash escapes resolved, an inline formula is one word); a formula's words are
+    its lines' sources"""
+    k = b[0]
+    if k == 'fig':
+        return []
+    if k == 'display':
+        out = []
+        for _, src in b[1]:
+            w = E.norm_word(src)
+            if w not in out:
+                out.append(w)
+        return out
+    text = b[2] if k == 'num' else (b[1] if len(b) > 1 and isinstance(b[1], str) else '')
+    out = []
+    for kind, content, _, _ in E.parse_inline(text):
+        parts = [content] if kind == 'math' else [p for p in re.split(r' +', content) if p]
+        for p in parts:
+            w = E.norm_word(p)
+            if w and w not in out:
+                out.append(w)
+    return out
+
+
 def ordinal_ids(blocks):
     return E.ordinal_ids(blocks)
 
@@ -167,27 +192,37 @@ def orphans(doc, ids):
     known = set(i for i in ids if i is not None)
     out = []
     for op in doc.get('edits', []):
-        for f in ('id', 'after'):
-            v = op.get(f)
-            if v is not None and v != 0 and v not in known and op.get('op') in PRESENTATION:
-                out.append(op)
+        v = op.get('id')            # ("after" of a presentation op is space below, not an element)
+        if v is not None and v not in known and op.get('op') in PRESENTATION:
+            out.append(op)
     return out
 
 
 def same_target(a, b):
-    """two presentation ops that set the same thing (the newer one replaces the older)"""
-    if a.get('op') != b.get('op') or a['op'] in ('reroll', 'hand'):
+    """two presentation ops that set the same thing (the newer one replaces the older; for space and hand it takes
+    over the older one's other fields or habits, see add_presentation)"""
+    if a.get('op') != b.get('op') or a['op'] == 'reroll':
         return False
+    if a['op'] == 'hand':
+        return True
     if a['op'] == 'variant':
         return a.get('char') == b.get('char') and a.get('id') == b.get('id')
     if a['op'] == 'color':
         return a.get('id') == b.get('id') and a.get('kind') == b.get('kind')
-    if a['op'] == 'space':
-        return a.get('id') == b.get('id') and set(a) == set(b)
     return a.get('id') == b.get('id')
 
 
 def add_presentation(doc, op):
+    """add a presentation op, replacing the older op that sets the same thing.  Space and hand merge: {"before": 2}
+    then {"after": 1} on one element keep both; every hand op is folded into one (later values win)"""
+    op = dict(op)
+    for e in doc['edits']:
+        if op['op'] == 'space' and same_target(e, op):
+            for f in ('before', 'after'):
+                if f not in op and f in e:
+                    op[f] = e[f]
+        elif op['op'] == 'hand' and same_target(e, op):
+            op['set'] = dict(e.get('set', {}), **op['set'])
     doc['edits'] = [e for e in doc['edits'] if not same_target(e, op)]
     if not (op['op'] == 'break' and op.get('before') == 'none'):
         doc['edits'].append(op)
@@ -199,9 +234,9 @@ NAMED_COLORS = {'black', 'red', 'blue', 'green', 'purple', 'orange', 'gray', 'gr
                 'violet', 'darkblue', 'darkred'}
 
 
-def check_op(op, kinds_by_id, library_ids=None, texts_by_id=None):
+def check_op(op, kinds_by_id, library_ids=None, words_by_id=None):
     """None when the op is valid for the current sheet, else what is wrong.  kinds_by_id: {id: kind};
-    texts_by_id: {id: markup text} (checks that a word to draw anew is in its element)"""
+    words_by_id: {id: block_words} (checks that a word to draw anew is in its element)"""
     if not isinstance(op, dict) or 'op' not in op:
         return 'an edit is a JSON object with an "op" field'
     o = op['op']
@@ -215,7 +250,7 @@ def check_op(op, kinds_by_id, library_ids=None, texts_by_id=None):
     extra = set(op) - set(req) - set(opt) - {'op', 'note'}
     if extra:
         return f'{o}: unknown field(s) {", ".join(sorted(extra))}'
-    for f in ('id', 'after'):
+    for f in ('id', 'after') if o in ('insert', 'move') else ('id',):      # space's "after" is a length
         if f in op and op[f] is not None:
             if not isinstance(op[f], int):
                 return f'{o}: "{f}" must be an element number'
@@ -250,8 +285,10 @@ def check_op(op, kinds_by_id, library_ids=None, texts_by_id=None):
             return 'reroll: "line" is for formulas (display blocks)'
         if 'nth' in op and 'word' not in op:
             return 'reroll: "nth" needs "word"'
-        if op.get('word') and texts_by_id is not None and E.norm_word(op['word']) not in texts_by_id.get(op['id'], ''):
-            return f'reroll: "{op["word"]}" is not in element #{op["id"]}'
+        if op.get('word') and words_by_id is not None and E.norm_word(op['word']) not in words_by_id.get(op['id'], ()):
+            if k == 'display':
+                return 'reroll: in a formula, draw one line anew with "line": N (1-based), not "word"'
+            return f'reroll: "{op["word"]}" is not a word of element #{op["id"]}'
     if o == 'variant':
         if len(str(op['char'])) != 1:
             return 'variant: "char" is one character'
