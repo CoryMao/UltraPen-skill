@@ -671,21 +671,64 @@ def arrowhead(tip, u, size=1.0):
     return np.vstack([densify([w1, t], 0.07), densify([t, w2], 0.07)[1:]])
 
 
-def chop(P, on, off, jit=0.08):
-    """dashes along P"""
+def chop(P, on, off, var=0.22, gvar=0.3, closed=False, pen=0.0, drift=0.12):
+    """dashes along P as a hand draws them: each dash is its own quick stroke, so no two come out alike.  Dash
+    lengths spread by var and gaps by gvar (log-normal), and the rhythm wanders slowly along the line (a run of
+    longer dashes, then shorter ones), the way a hand speeds up and slows down.  A dash stays within 0.65-1.7 times
+    the usual and a gap within 0.5-1.8 times (at the default spreads): much shorter and a dash reads as a dot, so
+    the line would look dash-dotted.  on and off are the lengths as seen: the pen's round ends (pen wide) add to a dash and take from a
+    gap, so a short gap does not close up.  The pen starts on the line's first point and the last dash runs to its
+    end, so an arrowhead or a corner meets ink; near the end a dash is cut shorter rather than leave a stub.  A
+    line shorter than about two dashes and gaps takes shorter ones.
+    closed (a loop): it stops a gap short of its start instead.  Returns (dashes, runs): the pieces of P, and each
+    dash's drawn length with the gap after it, for checks."""
     s = arclen(P)
-    out, x = [], 0.0
-    while x < s[-1]:
+    L = s[-1]
+    k = min(1.0, max(0.55, L / (2.2 * (on + off))))          # a short line still gets two dashes or so
+    on, off = on * k, off * k
+    if L <= max(on, 2 * pen + 0.1):
+        return [P], [(L, 0.0)]
+    knots = np.linspace(0.0, L, max(3, int(L / 2.5) + 2))
+    tempo = np.exp(np.array(E.ar1(knots, drift, 3.0)))       # slow wander of the dash rhythm
+
+    def draw(n, sd, lo, hi, t):
+        return n * min(hi, max(lo, math.exp(E.rn(sd)) * t))
+    dlo, dhi, glo, ghi = math.exp(-2 * var), math.exp(2.4 * var), math.exp(-2.2 * gvar), math.exp(2 * gvar)
+    end = L - draw(off, gvar, glo, ghi, float(tempo[-1])) - pen if closed else L
+    least = max(0.03, 0.65 * on - pen)                         # the shortest dash, as drawn
+    runs, x = [], 0.0
+    while x < end - 0.03:
+        t = float(np.interp(x, knots, tempo))
         a = x
-        b = min(s[-1], x + max(0.05, on * (1 + E.rn(jit))))
-        sel = (s >= a) & (s <= b)
+        b = a + max(0.03, draw(on, var, dlo, dhi, t) - pen)
+        gap = draw(off, gvar, glo, ghi, t) + pen
+        if b >= end - 0.5 * on:                                # near the end: this dash runs to it
+            b = end
+        elif end - (b + gap) < least:                          # the next would be a stub: leave it room
+            b = end - gap - least
+            if b < a + 0.6 * least:
+                b = end
+        runs.append([a, b, gap])
+        x = b + gap
+    runs[-1][1] = end
+    runs[-1][2] = L - end
+    out = []
+    for a, b, _ in runs:
+        sel = (s > a) & (s < b)
         seg = np.vstack([np.c_[np.interp(a, s, P[:, 0]), np.interp(a, s, P[:, 1])], P[sel],
                          np.c_[np.interp(b, s, P[:, 0]), np.interp(b, s, P[:, 1])]])
+        if len(seg) >= 2 and b - a > 0.05:                    # a stroke of its own: lands a hair off the course
+            u = seg[-1] - seg[0]
+            n = np.array([-u[1], u[0]]) / (np.hypot(*u) + 1e-9)
+            k = arclen(seg)
+            k = k / max(k[-1], 1e-9) - 0.5
+            seg = seg + n * (E.rn(0.018) + k * E.rn(0.025) * (b - a))[:, None]
         out.append(seg)
-        x = b + max(0.05, off * (1 + E.rn(jit)))
-    return out
+    return out, [(b - a, g) for a, b, g in runs]
 
 
+DASH = (0.9, 0.45)    # a dash and the gap after it, as seen, in x-heights: about a letter long, half that apart
+DOTS = 0.32           # the clear gap between dots
 DOT = 1 / 0.68        # E.Canvas.stroke draws a stroke's ends lighter: a dot comes out at 0.68 of its width
 
 
@@ -735,20 +778,23 @@ class Builder:
         if ends and not closed:
             H = overshoot(H, E.rn(0.035), E.rn(0.04))
         fl = st['flags']
-        self.draw(H, st, fl)
+        self.draw(H, st, fl, closed)
         if '->' in fl or '<->' in fl:
             self.stroke(arrowhead(H[-1], tip_dir(H)), st['col'])
         if '<-' in fl or '<->' in fl:
             self.stroke(arrowhead(H[0], tip_dir(H[::-1])), st['col'])
 
-    def draw(self, H, st, fl):
+    def draw(self, H, st, fl, closed=False):
         col = st['col']
         if 'dashed' in fl:
-            for seg in chop(H, 0.45, 0.3):
+            for seg in chop(H, DASH[0], DASH[1], closed=closed, pen=self.pen)[0]:
                 self.stroke(seg, col)
-        elif 'dotted' in fl:
-            for seg in chop(H, 0.04, 0.28, 0.15):
-                self.stroke(seg[:1], col, self.pen * 1.3)
+        elif 'dotted' in fl:                    # a dot: the pen touched down, sometimes with a tiny tick
+            w = DOT * self.pen * 1.1
+            for seg in chop(H, 0.0, DOTS, 0.2, 0.18, closed, w, 0.05)[0]:
+                u = seg[-1] - seg[0]
+                u = u / (np.hypot(*u) + 1e-9) * max(0.01, 0.03 + E.rn(0.025))
+                self.stroke([seg[0], seg[0] + u], col, w * (1 + E.rn(0.07)))
         else:
             self.stroke(H, col)
             if 'heavy' in fl:                   # gone over twice
@@ -1041,6 +1087,12 @@ def curves(B, xs, ys, P, view, st):
 
 def draw_loop(B, Q, st):
     fl = st['flags']
+    if 'dashed' in fl or 'dotted' in fl:            # dashes go once round, not past the start, and stop a gap short
+        Q = np.asarray(Q, float)
+        i0 = int(len(Q) * 0.7)
+        Q = Q[:i0 + int(np.argmin(np.hypot(*(Q[i0:] - Q[0]).T))) + 1]
+        B.draw(Q, st, fl, closed=True)
+        return
     B.draw(Q, st, fl)
 
 
@@ -1873,6 +1925,38 @@ def runs(Q, keep):
     return [r for r in out if len(r) >= 2]
 
 
+def dashes(Qs, open_):
+    """which strokes of a traced picture are dashes of a dashed line: short, straight, and with another such stroke
+    just beyond an end, along the same course"""
+    info = []
+    for Q, o in zip(Qs, open_):
+        L = arclen(Q)[-1] if len(Q) > 1 else 0.0
+        ok = o and 0.15 < L < 3.0 and np.hypot(*(Q[-1] - Q[0])) > 0.93 * L
+        u = (Q[-1] - Q[0]) / max(L, 1e-9) if ok else None
+        info.append((ok, L, u))
+    out = [False] * len(Qs)
+    for i, (ok, L, u) in enumerate(info):
+        if not ok:
+            continue
+        for j, (ok2, L2, u2) in enumerate(info):
+            if j == i or not ok2 or abs(float(u @ u2)) < 0.95:
+                continue
+            gap = min(np.hypot(*(Qs[i][e] - Qs[j][f])) for e in (0, -1) for f in (0, -1))
+            v = Qs[j][len(Qs[j]) // 2] - Qs[i][len(Qs[i]) // 2]
+            if gap < 1.2 * max(L, L2) and abs(v[0] * u[1] - v[1] * u[0]) < 0.25:
+                out[i] = True
+                break
+    return out
+
+
+def redash(Q):
+    """a dash of a traced dashed line (a drawing program makes them all alike) gets ends a little longer or
+    shorter, as each dash of a hand-drawn line comes out"""
+    L = arclen(Q)[-1]
+    m = min(0.3, 0.3 * L)
+    return overshoot(Q, max(-m, min(m, E.rn(0.15) * L)), max(-m, min(m, E.rn(0.15) * L)))
+
+
 def draw_traced(B, tr, rect, P, sx, sy, st, erases):
     """the traced picture redrawn in the writer's pen inside rect (data coordinates)"""
     X0, Y0, X1, Y1 = rect
@@ -1886,6 +1970,7 @@ def draw_traced(B, tr, rect, P, sx, sy, st, erases):
     px_xh = abs(P(X1, 0)[0] - P(X0, 0)[0]) / w            # x-heights per picture pixel
     f = field(1.0, [(14.0, E.HAND['line_slide'] * 0.9), (3.0, 0.035)])
     col = st['col']
+    todo = []
     for s in tr['strokes']:
         d = to_data(s['pts'])
         segs = runs(d, ~inside(d, erases)) if erases else [d]
@@ -1894,12 +1979,17 @@ def draw_traced(B, tr, rect, P, sx, sy, st, erases):
             Q = densify(Q, 0.25)
             if s['closed'] and len(segs) == 1 and arclen(Q)[-1] > 2.0:
                 Q = reloop(Q)
-            Q = f(Q)
-            B.stroke(Q, col)
-            if s['heavy']:
-                sl = arclen(Q)
-                off = np.interp(sl, *E.slide(max(sl[-1], 1e-3), 0.03, 2.0)) + 0.35 * B.pen
-                B.stroke(Q + normals(Q) * off[:, None], col)
+            todo.append((Q, s))
+    dash = dashes([Q for Q, s in todo], [not s['closed'] for Q, s in todo])
+    for (Q, s), dq in zip(todo, dash):
+        if dq:
+            Q = redash(Q)
+        Q = f(Q)
+        B.stroke(Q, col)
+        if s['heavy']:
+            sl = arclen(Q)
+            off = np.interp(sl, *E.slide(max(sl[-1], 1e-3), 0.03, 2.0)) + 0.35 * B.pen
+            B.stroke(Q + normals(Q) * off[:, None], col)
     pen_px = max(1.0, B.pen / px_xh)
     for bl in tr['blobs']:
         m = bl['mask'].astype(np.uint8)

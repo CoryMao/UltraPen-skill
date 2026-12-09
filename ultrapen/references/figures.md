@@ -91,7 +91,10 @@ in double quotes and use the sheet's inline markup: words and `$math$`, e.g. `"$
 | `erase x0 y0 x1 y1` | leave out the traced lines inside this rectangle (a letter the tracer kept) |
 
 Options on any drawing line: `dashed`, `dotted`, `heavy` (gone over twice, for the main curve), `color=C`;
-on labels `size=S`. A line out of order is reported with its line number and skipped; the rest is drawn.
+on labels `size=S`.  Dashes come out as a hand makes them: each one its own stroke, about a letter long with half
+that between, no two alike and the rhythm drifting along the line; the first starts on the line's start and the
+last ends on its end (an arrowhead meets ink), and a dashed circle stops a gap short of where it began.  A traced
+picture's dashed lines get the same unevenness. A line out of order is reported with its line number and skipped; the rest is drawn.
 
 **Examples**: `examples/math-stats/figures/normal_68_95.sketch` (a density with shaded bands, arrows, ticks) and
 `gradient_descent.sketch` (contours, a path with dots, labels). A small tree, a flow chart and a convolution:

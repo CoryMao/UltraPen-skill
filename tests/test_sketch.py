@@ -18,7 +18,10 @@
 7. tables (matrix, grid), arcs, braces, ellipse/diamond/box nodes (w=, fill= as a highlighter, shaded), edges with an
    arrowhead only when asked, `and` regions, labels on two lines, **bold** labels highlighted where they are, labels
    stepping clear of lines (and reported when they cannot), unknown colours reported;
-8. a phone photo of a page: the desk, the spiral, the page edge and a shadow are not traced; a faint pencil line is.
+8. a phone photo of a page: the desk, the spiral, the page edge and a shadow are not traced; a faint pencil line is;
+9. dashes vary like a hand's (no two alike, none so short it reads as a dot, gaps that stay open), start and end on
+   the line's ends (a loop stops a gap short), a short line still gets dashes; a dotted line has dots; the dashes of
+   a traced picture come out of different lengths.
 """
 import argparse, json, math, os, shutil, subprocess, sys, tempfile
 import numpy as np
@@ -365,6 +368,42 @@ def main():
     check(len(faint) >= 1, 'the faint pencil line is traced')
     inbox = sum(s_['len'] for s_ in tr['strokes'] if np.all((s_['pts'][:, 0] > 0.34) & (s_['pts'][:, 0] < 0.66)))
     check(inbox > 0.9, f'the box is traced (strokes {inbox:.2f} long, its outline 1.04)')
+
+    print('9. dashes')
+    pen = E.pen()
+    on, off = SK.DASH
+    line = np.c_[np.linspace(0, 40, 600), np.zeros(600)]
+    segs, rr = SK.chop(line, on, off, pen=pen)
+    seen = np.array([r[0] for r in rr[:-1]]) + pen                   # the last runs to the end: left out
+    gaps = np.array([r[1] for r in rr[:-1]]) - pen
+    cv = seen.std() / seen.mean()
+    check(0.15 < cv < 0.4 and abs(seen.mean() - on) < 0.25 * on,
+          f'dashes differ like a hand\'s: {seen.mean():.2f} long on average, spread {cv:.2f}')
+    check(seen.min() >= 0.6 * on and seen.max() <= 1.8 * on and gaps.min() >= 0.45 * off and gaps.std() > 0.1 * off,
+          f'no dash reads as a dot, no gap closes up (dashes {seen.min():.2f}-{seen.max():.2f}, gaps '
+          f'{gaps.min():.2f}-{gaps.max():.2f})')
+    check(np.allclose(segs[0][0], line[0], atol=0.05) and np.allclose(segs[-1][-1], line[-1], atol=0.05),
+          'the first dash starts on the line\'s start and the last ends on its end (where an arrowhead goes)')
+    ring = np.c_[np.cos(np.linspace(0, 2 * np.pi, 300)), np.sin(np.linspace(0, 2 * np.pi, 300))] * 4
+    segs, rr = SK.chop(ring, on, off, closed=True, pen=pen)
+    check(np.hypot(*(segs[-1][-1] - ring[0])) > 0.5 * off, 'a dashed loop stops a gap short of where it began')
+    segs, rr = SK.chop(line[line[:, 0] <= 1.6], on, off, pen=pen)
+    check(len(segs) >= 2, f'a short dashed line still has dashes ({len(segs)})')
+    B = SK.Builder(pen)
+    B.line([(0, 0), (12, 0)], {'flags': {'dotted'}, 'col': (0, 0, 0)})
+    dots = [it for it in B.box.items if it['k'] == 's']
+    check(len(dots) >= 12 and all(len(it['pts']) >= 2 for it in dots),
+          f'a dotted line is drawn as dots ({len(dots)} along 12 x-heights)')
+    img = np.full((200, 1400), 255, np.uint8)
+    for k in range(14):                                              # a drawing program's dashes: all alike
+        cv2.line(img, (60 + k * 90, 100), (60 + k * 90 + 55, 100), 0, 5)
+    cv2.imwrite(os.path.join(tmp, 'dashes.png'), img)
+    open(os.path.join(tmp, 'dt.sketch'), 'w').write('view 0 10 0 1.4\nimage dashes.png 0 0 10 1.4\n')
+    S = SK.shape(('fig', 'dt.sketch', 1.0, {'crop': None, 'trim': True}), (0, 0, 0), 1.0, (23, 1, 0))
+    box, info = SK.build_fit(S, 40.0)
+    lens = [x for x in (SK.arclen(np.array(it['pts']))[-1] for it in box.items if it['k'] == 's') if x > 0.3]
+    check(len(lens) >= 12 and np.std(lens) / np.mean(lens) > 0.05,
+          f'a traced picture\'s dashes come out of different lengths (spread {np.std(lens) / max(np.mean(lens), 1e-9):.2f})')
 
     print(f'files in {tmp}')
     if FAILS:
