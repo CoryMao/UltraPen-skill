@@ -605,6 +605,16 @@ def corners(P, turn=35.0):
     return [P[a_:b_ + 1] for a_, b_ in zip(cuts[:-1], cuts[1:]) if b_ > a_]
 
 
+def turning(P):
+    """how far a path turns along its length, in radians (a straight line 0, a half circle pi)"""
+    d = np.diff(np.asarray(P, float), axis=0)
+    d = d[np.hypot(d[:, 0], d[:, 1]) > 1e-9]
+    if len(d) < 2:
+        return 0.0
+    a = np.arctan2(d[:, 1], d[:, 0])
+    return float(np.abs((np.diff(a) + math.pi) % (2 * math.pi) - math.pi).sum())
+
+
 def arclen(P):
     return np.r_[0.0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
 
@@ -729,7 +739,9 @@ def chop(P, on, off, var=0.22, gvar=0.3, closed=False, pen=0.0, drift=0.12):
             k = arclen(seg)
             k = k / max(k[-1], 1e-9) - 0.5
             bend = (0.012 + E.rn(0.02)) * (b - a)               # the same hand, the same way round mostly
-            off = E.rn(0.02) + k * E.rn(0.035) * (b - a) + bend * (1 - 4 * k * k)
+            chord = seg[0] + np.outer(k + 0.5, seg[-1] - seg[0])
+            seg = chord + (seg - chord) * 0.45           # a quick flick: straighter than the curve it follows
+            off = E.rn(0.02) + k * E.rn(0.05) * (b - a) + bend * (1 - 4 * k * k)
             if i == 0:                                    # the line's own ends stay put (an arrowhead is there)
                 off = off - off[0] * (0.5 - k)
             if i == len(runs) - 1 and not closed:
@@ -783,16 +795,25 @@ class Builder:
             if len(D) < 2:
                 continue
             H = slide_path(D, amp * (2.2 if loose else 1.0), bow and not closed, pin=(k < len(pieces) - 1) or closed,
-                           meander=0.55 if loose else 0.0)
-            out.append(H if not out else H[1:])
+                           meander=(2.0 if turning(D) > 1.5 else 0.55) if loose else 0.0)
+            out.append(H)
         if not out:
             return
-        H = np.vstack(out)
+        if ends and not closed:
+            out[0] = overshoot(out[0], E.rn(0.035), 0.0)
+            out[-1] = overshoot(out[-1], 0.0, E.rn(0.04))
+        H = np.vstack([out[0]] + [h[1:] for h in out[1:]])
         if len(H) < 2:
             return
-        if ends and not closed:
-            H = overshoot(H, E.rn(0.035), E.rn(0.04))
-        self.draw(H, st, fl, closed)
+        if loose and len(out) > 1:
+            # dashes round a corner: each side is its own dashed line, the two meeting at the corner (a little
+            # short of it or a little past), not one dash bent round it
+            for k, h in enumerate(out):
+                a0 = E.rn(0.05) if k > 0 or closed else 0.0
+                a1 = E.rn(0.05) if k < len(out) - 1 or closed else 0.0
+                self.draw(overshoot(h, a0, a1), st, fl)
+        else:
+            self.draw(H, st, fl, closed)
         if '->' in fl or '<->' in fl:
             self.stroke(arrowhead(H[-1], tip_dir(H)), st['col'])
         if '<-' in fl or '<->' in fl:
@@ -1105,6 +1126,12 @@ def draw_loop(B, Q, st):
         Q = np.asarray(Q, float)
         i0 = int(len(Q) * 0.7)
         Q = Q[:i0 + int(np.argmin(np.hypot(*(Q[i0:] - Q[0]).T))) + 1]
+        # with the pen lifting at every dash the loop comes out less round and lumpier than a solid one
+        c = Q.mean(axis=0)
+        th = float(E.RNG.uniform(0, math.pi))
+        u = np.array([math.cos(th), math.sin(th)])
+        Q = Q + np.outer((Q - c) @ u, u) * E.rn(0.05)
+        Q = slide_path(Q, 1.2, bow=False, pin=True, meander=1.3)
         B.draw(Q, st, fl, closed=True)
         return
     B.draw(Q, st, fl)

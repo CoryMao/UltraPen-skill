@@ -21,7 +21,7 @@
 8. a phone photo of a page: the desk, the spiral, the page edge and a shadow are not traced; a faint pencil line is;
 9. dashes vary like a hand's (no two alike, none so short it reads as a dot, gaps that stay open), start and end on
    the line's ends (a loop stops a gap short), a short line still gets dashes; a dashed line wanders more than a
-   solid one; a dotted line has dots; the dashes of a traced picture come out of different lengths.
+   solid one, each side of a corner has its own dashes, a dashed circle is less round; a dotted line has dots; the dashes of a traced picture come out of different lengths.
 """
 import argparse, json, math, os, shutil, subprocess, sys, tempfile
 import numpy as np
@@ -403,6 +403,23 @@ def main():
     dashed = np.mean(list(rows.values()))
     check(dashed > 1.5 * solid, f'a dashed line wanders off its course more than a solid one (on 20 x-heights: '
                                 f'{dashed:.2f} against {solid:.2f})')
+    B = SK.Builder(pen)
+    B.line([(0, 0), (8, 0), (8, 8)], {'flags': {'dashed'}, 'col': (0, 0, 0)})
+    ds = [np.array(it['pts']) for it in B.box.items if it['k'] == 's']
+    bent = [q for q in ds if (q[:, 0] < 7.3).any() and (q[:, 1] > 0.7).any()]
+    near = [q for q in ds if np.hypot(q[:, 0] - 8, q[:, 1]).min() < 0.2]
+    check(not bent and len(near) >= 2, f'round a corner each side has its own dashes, meeting at the corner '
+                                       f'({len(bent)} bent round it, {len(near)} reach it)')
+    spread = {}
+    for kind in ('solid', 'dashed'):
+        B = SK.Builder(pen)
+        for i in range(20):
+            SK.draw_loop(B, SK.circle_pts(0, 0, 4, 4), {'flags': {kind} - {'solid'}, 'col': (0, 0, 0)})
+        q = np.vstack([np.array(it['pts']) for it in B.box.items if it['k'] == 's'])
+        r = np.hypot(q[:, 0], q[:, 1])
+        spread[kind] = r.std() / r.mean()
+    check(spread['dashed'] > 1.5 * spread['solid'], f'a dashed circle is less round than a solid one (radius '
+                                                    f'spread {spread["dashed"]:.3f} against {spread["solid"]:.3f})')
     B = SK.Builder(pen)
     B.line([(0, 0), (12, 0)], {'flags': {'dotted'}, 'col': (0, 0, 0)})
     dots = [it for it in B.box.items if it['k'] == 's']

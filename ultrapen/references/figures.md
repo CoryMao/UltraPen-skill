@@ -90,12 +90,16 @@ in double quotes and use the sheet's inline markup: words and `$math$`, e.g. `"$
 | `image "f.png" [x0 y0 x1 y1] [notext] [crop=..] [trim=0]` | a picture traced in the writer's pen, in that rectangle (default: the view, which then takes the picture's aspect) |
 | `erase x0 y0 x1 y1` | leave out the traced lines inside this rectangle (a letter the tracer kept) |
 
-Options on any drawing line: `dashed`, `dotted`, `heavy` (gone over twice, for the main curve), `color=C`;
-on labels `size=S`.  Dashes come out as a hand makes them: each one its own stroke, about a letter long with half
-that between, no two alike and the rhythm drifting along the line.  A dashed line also wanders and bows more than a solid one
-(the pen lifts at every dash and loses its course a little), and each dash curves slightly; the first starts on the line's start and the
-last ends on its end (an arrowhead meets ink), and a dashed circle stops a gap short of where it began.  A traced
-picture's dashed lines get the same unevenness. A line out of order is reported with its line number and skipped; the rest is drawn.
+Options on any drawing line: `dashed`, `dotted`, `heavy` (gone over twice, for the main curve), `color=C`; on labels
+`size=S`. Dashes come out as a hand makes them: each one its own stroke, about a letter long with half that between,
+no two alike and the rhythm drifting along the line. A dashed line also wanders and bows more than a solid one (the
+pen lifts at every dash and loses its course a little), and each dash is a quick, nearly straight flick, so a dashed
+curve or circle comes out lumpier and less round than a solid one. Round a corner each side gets its own dashes, the
+two meeting at the corner, as a hand draws them. The first starts on the line's start and the last ends on its end
+(an arrowhead meets ink), and a dashed circle stops a gap short of where it began. A traced picture's dashed lines
+get the same unevenness.
+
+A line out of order is reported with its line number and skipped; the rest is drawn.
 
 **Examples**: `examples/math-stats/figures/normal_68_95.sketch` (a density with shaded bands, arrows, ticks) and
 `gradient_descent.sketch` (contours, a path with dots, labels). A small tree, a flow chart and a convolution:
