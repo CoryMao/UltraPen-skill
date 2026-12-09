@@ -617,10 +617,12 @@ def normals(P):
     return np.c_[-d[:, 1] / L, d[:, 0] / L]
 
 
-def slide_path(P, amp=1.0, bow=True, pin=False):
+def slide_path(P, amp=1.0, bow=True, pin=False, meander=0.0):
     """a line drawn freehand along the course P (x-heights, y up): it slides off its course slowly as the hand
     pivots (E.slide, the writer's line_slide and drift_len, a little less on short lines) and a long line bows.
-    pin: the far end lands where it aims too (a corner the next stroke starts from)"""
+    pin: the far end lands where it aims too (a corner the next stroke starts from).  meander (a dashed line, whose
+    pen lifts at every dash and so loses its course more): a second, shorter wander, about 3 x-heights long, of
+    this many times line_slide"""
     s = arclen(P)
     L = s[-1]
     if L < 1e-6:
@@ -629,6 +631,9 @@ def slide_path(P, amp=1.0, bow=True, pin=False):
     ell = min(E.HAND['drift_len'], max(2.0, L / 2.5))
     ts, d = E.slide(L, sd, ell)
     off = np.interp(s, ts, d)
+    if meander:
+        ts2, d2 = E.slide(L, E.HAND['line_slide'] * meander * min(1.0, math.sqrt(L / 4.0)), 3.0)
+        off = off + np.interp(s, ts2, d2)
     if pin:
         off = off - off[-1] * s / L
     if bow:
@@ -674,16 +679,17 @@ def arrowhead(tip, u, size=1.0):
 def chop(P, on, off, var=0.22, gvar=0.3, closed=False, pen=0.0, drift=0.12):
     """dashes along P as a hand draws them: each dash is its own quick stroke, so no two come out alike.  Dash
     lengths spread by var and gaps by gvar (log-normal), and the rhythm wanders slowly along the line (a run of
-    longer dashes, then shorter ones), the way a hand speeds up and slows down.  A dash stays within 0.65-1.7 times
+    longer dashes, then shorter ones), the way a hand speeds up and slows down.  A dash stays within 0.7-1.7 times
     the usual and a gap within 0.5-1.8 times (at the default spreads): much shorter and a dash reads as a dot, so
-    the line would look dash-dotted.  on and off are the lengths as seen: the pen's round ends (pen wide) add to a dash and take from a
-    gap, so a short gap does not close up.  The pen starts on the line's first point and the last dash runs to its
+    the line would look dash-dotted.  on and off are the lengths as seen: the pen's ends (pen wide, drawn lighter, so about 0.6 of it
+    shows) add to a dash and take from a gap, so a short gap does not close up.  The pen starts on the line's first point and the last dash runs to its
     end, so an arrowhead or a corner meets ink; near the end a dash is cut shorter rather than leave a stub.  A
     line shorter than about two dashes and gaps takes shorter ones.
     closed (a loop): it stops a gap short of its start instead.  Returns (dashes, runs): the pieces of P, and each
     dash's drawn length with the gap after it, for checks."""
     s = arclen(P)
     L = s[-1]
+    pen = 0.6 * pen
     k = min(1.0, max(0.55, L / (2.2 * (on + off))))          # a short line still gets two dashes or so
     on, off = on * k, off * k
     if L <= max(on, 2 * pen + 0.1):
@@ -693,7 +699,7 @@ def chop(P, on, off, var=0.22, gvar=0.3, closed=False, pen=0.0, drift=0.12):
 
     def draw(n, sd, lo, hi, t):
         return n * min(hi, max(lo, math.exp(E.rn(sd)) * t))
-    dlo, dhi, glo, ghi = math.exp(-2 * var), math.exp(2.4 * var), math.exp(-2.2 * gvar), math.exp(2 * gvar)
+    dlo, dhi, glo, ghi = math.exp(-1.6 * var), math.exp(2.4 * var), math.exp(-2.2 * gvar), math.exp(2 * gvar)
     end = L - draw(off, gvar, glo, ghi, float(tempo[-1])) - pen if closed else L
     least = max(0.03, 0.65 * on - pen)                         # the shortest dash, as drawn
     runs, x = [], 0.0
@@ -713,22 +719,28 @@ def chop(P, on, off, var=0.22, gvar=0.3, closed=False, pen=0.0, drift=0.12):
     runs[-1][1] = end
     runs[-1][2] = L - end
     out = []
-    for a, b, _ in runs:
+    for i, (a, b, _) in enumerate(runs):
         sel = (s > a) & (s < b)
         seg = np.vstack([np.c_[np.interp(a, s, P[:, 0]), np.interp(a, s, P[:, 1])], P[sel],
                          np.c_[np.interp(b, s, P[:, 0]), np.interp(b, s, P[:, 1])]])
-        if len(seg) >= 2 and b - a > 0.05:                    # a stroke of its own: lands a hair off the course
-            u = seg[-1] - seg[0]
+        if len(seg) >= 2 and b - a > 0.05:            # a stroke of its own: lands a hair off the course, a little
+            u = seg[-1] - seg[0]                          # askew, and curves like a quick flick of the pen
             n = np.array([-u[1], u[0]]) / (np.hypot(*u) + 1e-9)
             k = arclen(seg)
             k = k / max(k[-1], 1e-9) - 0.5
-            seg = seg + n * (E.rn(0.018) + k * E.rn(0.025) * (b - a))[:, None]
+            bend = (0.012 + E.rn(0.02)) * (b - a)               # the same hand, the same way round mostly
+            off = E.rn(0.02) + k * E.rn(0.035) * (b - a) + bend * (1 - 4 * k * k)
+            if i == 0:                                    # the line's own ends stay put (an arrowhead is there)
+                off = off - off[0] * (0.5 - k)
+            if i == len(runs) - 1 and not closed:
+                off = off - off[-1] * (k + 0.5)
+            seg = seg + n * off[:, None]
         out.append(seg)
     return out, [(b - a, g) for a, b, g in runs]
 
 
 DASH = (0.9, 0.45)    # a dash and the gap after it, as seen, in x-heights: about a letter long, half that apart
-DOTS = 0.32           # the clear gap between dots
+DOTS = 0.4            # the clear gap between dots
 DOT = 1 / 0.68        # E.Canvas.stroke draws a stroke's ends lighter: a dot comes out at 0.68 of its width
 
 
@@ -763,12 +775,15 @@ class Builder:
         """a freehand line along P with the command's flags (arrows, dashes, heavy).  A polyline is drawn one
         straight run at a time: each run slides and bows between its corners, which stay where they are"""
         pieces = corners(np.asarray(P, float))
+        fl = st['flags']
+        loose = 'dashed' in fl or 'dotted' in fl         # the pen lifts at every dash: the line wanders and bows more
         out = []
         for k, piece in enumerate(pieces):
             D = densify(piece, 0.25)
             if len(D) < 2:
                 continue
-            H = slide_path(D, amp, bow and not closed, pin=(k < len(pieces) - 1) or closed)
+            H = slide_path(D, amp * (2.2 if loose else 1.0), bow and not closed, pin=(k < len(pieces) - 1) or closed,
+                           meander=0.55 if loose else 0.0)
             out.append(H if not out else H[1:])
         if not out:
             return
@@ -777,7 +792,6 @@ class Builder:
             return
         if ends and not closed:
             H = overshoot(H, E.rn(0.035), E.rn(0.04))
-        fl = st['flags']
         self.draw(H, st, fl, closed)
         if '->' in fl or '<->' in fl:
             self.stroke(arrowhead(H[-1], tip_dir(H)), st['col'])

@@ -20,8 +20,8 @@
    stepping clear of lines (and reported when they cannot), unknown colours reported;
 8. a phone photo of a page: the desk, the spiral, the page edge and a shadow are not traced; a faint pencil line is;
 9. dashes vary like a hand's (no two alike, none so short it reads as a dot, gaps that stay open), start and end on
-   the line's ends (a loop stops a gap short), a short line still gets dashes; a dotted line has dots; the dashes of
-   a traced picture come out of different lengths.
+   the line's ends (a loop stops a gap short), a short line still gets dashes; a dashed line wanders more than a
+   solid one; a dotted line has dots; the dashes of a traced picture come out of different lengths.
 """
 import argparse, json, math, os, shutil, subprocess, sys, tempfile
 import numpy as np
@@ -374,12 +374,12 @@ def main():
     on, off = SK.DASH
     line = np.c_[np.linspace(0, 40, 600), np.zeros(600)]
     segs, rr = SK.chop(line, on, off, pen=pen)
-    seen = np.array([r[0] for r in rr[:-1]]) + pen                   # the last runs to the end: left out
-    gaps = np.array([r[1] for r in rr[:-1]]) - pen
+    seen = np.array([r[0] for r in rr[:-1]]) + 0.6 * pen             # the last runs to the end: left out
+    gaps = np.array([r[1] for r in rr[:-1]]) - 0.6 * pen
     cv = seen.std() / seen.mean()
     check(0.15 < cv < 0.4 and abs(seen.mean() - on) < 0.25 * on,
           f'dashes differ like a hand\'s: {seen.mean():.2f} long on average, spread {cv:.2f}')
-    check(seen.min() >= 0.6 * on and seen.max() <= 1.8 * on and gaps.min() >= 0.45 * off and gaps.std() > 0.1 * off,
+    check(seen.min() >= 0.65 * on and seen.max() <= 1.8 * on and gaps.min() >= 0.45 * off and gaps.std() > 0.1 * off,
           f'no dash reads as a dot, no gap closes up (dashes {seen.min():.2f}-{seen.max():.2f}, gaps '
           f'{gaps.min():.2f}-{gaps.max():.2f})')
     check(np.allclose(segs[0][0], line[0], atol=0.05) and np.allclose(segs[-1][-1], line[-1], atol=0.05),
@@ -389,6 +389,20 @@ def main():
     check(np.hypot(*(segs[-1][-1] - ring[0])) > 0.5 * off, 'a dashed loop stops a gap short of where it began')
     segs, rr = SK.chop(line[line[:, 0] <= 1.6], on, off, pen=pen)
     check(len(segs) >= 2, f'a short dashed line still has dashes ({len(segs)})')
+    B = SK.Builder(pen)
+    rows = {}
+    for i in range(30):
+        n0 = len(B.box.items)
+        B.line([(0, 3 * i), (20, 3 * i)], {'flags': {'dashed'}, 'col': (0, 0, 0)})
+        q = np.vstack([np.array(it['pts']) for it in B.box.items[n0:]])
+        rows[i] = np.abs(q[:, 1] - 3 * i).max()
+    B = SK.Builder(pen)
+    for i in range(30):
+        B.line([(0, 3 * i), (20, 3 * i)], {'flags': set(), 'col': (0, 0, 0)})
+    solid = np.mean([np.abs(np.array(it['pts'])[:, 1] - 3 * i).max() for i, it in enumerate(B.box.items)])
+    dashed = np.mean(list(rows.values()))
+    check(dashed > 1.5 * solid, f'a dashed line wanders off its course more than a solid one (on 20 x-heights: '
+                                f'{dashed:.2f} against {solid:.2f})')
     B = SK.Builder(pen)
     B.line([(0, 0), (12, 0)], {'flags': {'dotted'}, 'col': (0, 0, 0)})
     dots = [it for it in B.box.items if it['k'] == 's']

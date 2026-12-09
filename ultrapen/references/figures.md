@@ -92,7 +92,8 @@ in double quotes and use the sheet's inline markup: words and `$math$`, e.g. `"$
 
 Options on any drawing line: `dashed`, `dotted`, `heavy` (gone over twice, for the main curve), `color=C`;
 on labels `size=S`.  Dashes come out as a hand makes them: each one its own stroke, about a letter long with half
-that between, no two alike and the rhythm drifting along the line; the first starts on the line's start and the
+that between, no two alike and the rhythm drifting along the line.  A dashed line also wanders and bows more than a solid one
+(the pen lifts at every dash and loses its course a little), and each dash curves slightly; the first starts on the line's start and the
 last ends on its end (an arrowhead meets ink), and a dashed circle stops a gap short of where it began.  A traced
 picture's dashed lines get the same unevenness. A line out of order is reported with its line number and skipped; the rest is drawn.
 
