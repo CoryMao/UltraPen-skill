@@ -12,7 +12,8 @@
    do not, lettering is found and left out with notext;
 5. in a whole render: [fig f.sketch] and [fig f.png hand] are drawn as ink (no pasted pixels), the render check has no
    sketch problem; a sketch's label characters are part of the template's inventory;
-6. a .tex tikzpicture becomes [fig tikz1.sketch 0.8] with its source kept; hwcs.py sketch starts a .sketch from a
+6. a .tex tikzpicture becomes [fig tikz1.sketch 0.8] with its source kept; start lists pictures and drawn figures
+   and reminds of the original or hand-drawn choice, --figures hand stops before the template; hwcs.py sketch starts a .sketch from a
    picture and draws it.
 """
 import argparse, json, math, os, shutil, subprocess, sys, tempfile
@@ -232,6 +233,24 @@ def main():
     check('image "chart.jpg" notext' in sk and sk.count('# text ') >= 2 and
           os.path.exists(os.path.join(w, 'out', 'sketch', 'chart_grid.png')) and 'PROBLEM' not in out,
           'hwcs.py sketch starts chart.sketch (traced, lettering left out, labels to write) and draws it')
+
+    st = os.path.join(tmp, 'startw')
+    shutil.copy(os.path.join(tmp, 'chart.jpg'), t)
+    open(os.path.join(t, 's2.tex'), 'w').write('\\documentclass{article}\\usepackage{graphicx}\\begin{document}'
+                                               '\\section{A}\nText.\n\\includegraphics[width=0.8\\linewidth]{chart.jpg}\n'
+                                               '\\begin{tikzpicture}\\draw (0,0) -- (1,0);\\end{tikzpicture}\n'
+                                               'More.\\end{document}\n')
+    out = run([os.path.join(SCRIPTS, 'hwcs.py'), '--work', st, 'start', os.path.join(t, 's2.tex'),
+               '--paper', 'A4', '--effort', 'quick'])
+    check('1 picture(s) pasted as they are, 1 drawn by hand' in out and 'figures original or drawn by hand?' in out
+          and os.path.exists(os.path.join(st, 'template', 'template.pdf')),
+          'start without an answer lists the figures, reminds to ask original or hand-drawn, plans the template')
+    st2 = os.path.join(tmp, 'startw_hand')
+    out = run([os.path.join(SCRIPTS, 'hwcs.py'), '--work', st2, 'start', os.path.join(t, 's2.tex'),
+               '--paper', 'A4', '--effort', 'quick', '--figures', 'hand'])
+    check('NEXT: draw the figures by hand' in out and 'chart.jpg' in out.split('NEXT:')[-1]
+          and not os.path.exists(os.path.join(st2, 'template')),
+          'start --figures hand stops before the template and lists the pictures to redraw')
 
     print(f'files in {tmp}')
     if FAILS:

@@ -1,6 +1,6 @@
 ---
 name: ultrapen
-description: Turn a LaTeX/PDF document (cheat sheet, homework, notes) into pages in the user's own handwriting. Builds a handwriting template from the document itself (only the characters it uses, sentences and formulas copied from it) on the user's paper (A4 or Letter), extracts glyphs and writing habits from the filled template, fills gaps with a short supplement template, keeps the original figures/colours, auto-fits, and checks the result automatically (lossless PDF). Use for handwritten cheat sheets, homework or notes / 手写小抄、手写作业.
+description: Turn a LaTeX/PDF document (cheat sheet, homework, notes) into pages in the user's own handwriting. Builds a handwriting template from the document itself (only the characters it uses, sentences and formulas copied from it) on the user's paper (A4 or Letter), extracts glyphs and writing habits from the filled template, fills gaps with a short supplement template, keeps the original figures/colours or draws the figures in their pen, auto-fits, and checks the result automatically (lossless PDF). Use for handwritten cheat sheets, homework or notes / 手写小抄、手写作业.
 ---
 
 # UltraPen
@@ -30,9 +30,13 @@ Ask in ONE message, in the user's language, and wait for the answers and files:
    (about 25 minutes of writing the first time; with a saved library only what is new, usually a
    few minutes).
 4. **Colours** (default: match the original - ink black, headings in the original heading
-   colour) and whether figures stay as the original images (default: yes, pasted unchanged) or are
-   drawn by hand in their pen, labels in their handwriting
-   ([references/figures.md](references/figures.md)). Never paste an image model's picture as it is: its
+   colour).
+5. **Figures: keep the original images, or draw them by hand?** Ask this as its own question whenever
+   the sheet has figures, with both choices in plain words: *original* = pasted exactly as in the sheet;
+   *hand-drawn* = every figure redrawn in their pen with the labels in their handwriting, so the whole
+   page looks written (a figure too detailed to redraw can stay original; they can choose per figure).
+   No answer means original. Ask now, before the template: hand-drawn labels add characters to it. How:
+   [references/figures.md](references/figures.md). Never paste an image model's picture as it is: its
    smooth lines, gradients and lettering read as AI; the hand-drawn route uses only its geometry.
 
 Only if they cannot write a template: a handwriting font file or photos of their own notes (see
@@ -52,7 +56,7 @@ work folder `hwcs/` (`$H status` shows it).
 
 ```bash
 H="python3 $SKILL/scripts/hwcs.py"
-$H start sheet.tex --paper A4 [--library X_handwriting_library.zip] [--effort quick|thorough]
+$H start sheet.tex --paper A4 [--library X_handwriting_library.zip] [--effort quick|thorough] [--figures original|hand]
 $H plan [--preview]                     # plan the template again after editing hwcs/content.md
 $H ingest filled.pdf [p2.jpg ...]       # glyphs + habits + library check + coverage
 $H supplement [--chars "ψξ"]            # a short template with only what is still missing
@@ -83,6 +87,9 @@ text), so ask for the compiled PDF if the user has it. Before the template:
   text extraction.
 - Explain (math words, hyphenation, moved headings) or fix every difference and every `suspect` line in
   `text_diff.txt`.
+- Pass the figure answer from step 0 as `--figures original|hand`. With `hand`, `start` lists the pictures and
+  stops before the template: turn each `[fig f.png ...]` into `[fig f.sketch ...]` (`$H sketch f.png` starts
+  one; [references/figures.md](references/figures.md)), then `$H plan`, so the labels are in the template.
 - Every `tikzpicture` becomes `[fig tikzN.sketch 0.8]`, its TikZ source in the file as comments: describe
   it there in sketch lines and check it with `$H sketch tikzN.sketch`
   ([references/figures.md](references/figures.md)).

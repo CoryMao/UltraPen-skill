@@ -3,7 +3,9 @@
 prints what to do next.  The work folder (default hwcs/) keeps the state in hwcs/hwcs.json.
 
   hwcs.py start  SHEET.tex|SHEET.pdf --paper A4|Letter [--library LIB.zip|LIB/] [--effort quick|standard|thorough]
-                 convert the sheet, set the paper, compare the text with the original, plan the template
+                 [--figures original|hand]
+                 convert the sheet, set the paper, compare the text with the original, plan the template;
+                 --figures hand stops before the template to turn the pictures into hand-drawn .sketch figures
   hwcs.py plan   [--preview]            plan the template again (after editing hwcs/content.md)
   hwcs.py ingest FILLED.pdf [p2.jpg ...] [--fresh] [--add-again]
                  extract glyphs and habits from the filled template pages (every template of this work folder),
@@ -156,12 +158,29 @@ def cmd_start(a, st):
     lines = out.strip().splitlines()
     print(f'   {lines[-1] if lines else "no output"} - every difference and suspicious line listed in '
           f'{st.W("text_diff.txt")} must be explained (math, hyphenation, header) or fixed in content.md')
+    figs = [m.split()[1] for m in open(st['content'], encoding='utf-8').read().splitlines()
+            if m.startswith('[fig ') and len(m.split()) > 1]
+    pics = [f for f in figs if not f.lower().endswith(('.sketch', '.sk'))]
+    if figs:
+        print(f'   figures: {len(pics)} picture(s) pasted as they are, {len(figs) - len(pics)} drawn by hand (.sketch)')
+    if pics and getattr(a, 'figures', None) is None:
+        print('   figures original or drawn by hand? Ask the user (step 0) before sending the template; if hand-drawn: '
+              'start again with --figures hand, or turn each picture into a .sketch and run plan again '
+              '(references/figures.md)')
     if a.library:
         st['library'] = open_library(a.library, st.work)
         print(f'   saved library: {st["library"]}')
     else:
         st['library'] = None
     checks = sum(1 for ln in open(st['content'], encoding='utf-8') if 'CHECK-MATH' in ln)
+    if pics and getattr(a, 'figures', None) == 'hand':
+        print(f'\nNEXT: draw the figures by hand before the template, so their labels are in it '
+              f'(references/figures.md). For each of {", ".join(pics)}: hwcs.py sketch PICTURE (starts '
+              f'a .sketch of the same name from it; best: describe the figure in sketch lines), write its labels, '
+              f'and point its [fig ...] line in {st["content"]} at the .sketch; a figure too detailed to '
+              f'redraw stays as it is. Then: hwcs.py plan' + (f'. Also re-type the {checks} paragraph(s) marked '
+                                                              f'"%% CHECK-MATH" first' if checks else ''))
+        return
     if checks:
         print(f'\nNEXT: re-type the formulas of the {checks} paragraph(s) marked "%% CHECK-MATH" in '
               f'{st["content"]} in LaTeX (page images in {st.W("pages")}), delete the markers, then: hwcs.py plan')
@@ -613,6 +632,8 @@ def main():
     p.add_argument('--paper', required=True, help='A4 or Letter - ask the user first')
     p.add_argument('--library', help='saved handwriting library (zip or folder)')
     p.add_argument('--effort', default='standard', choices=('quick', 'standard', 'thorough'))
+    p.add_argument('--figures', choices=('original', 'hand'),
+                   help="the user's answer: figures pasted as they are, or drawn by hand in their pen")
     p.add_argument('--preview', action='store_true', help='also write template/preview*.png (dry-run layout)')
     p = sp.add_parser('plan')
     p.add_argument('--preview', action='store_true')

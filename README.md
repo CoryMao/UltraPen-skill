@@ -132,7 +132,7 @@ Write my homework (hw3.tex) in my handwriting, US Letter, one column, blue ink. 
 ```
 
 The agent asks for anything missing (paper, the document, your saved `*_library.zip` if you have one,
-colours), sends you the template, and takes it from there. Things you can say afterwards:
+colours, and whether the figures stay as they are or are drawn by hand in your pen), sends you the template, and takes it from there. Things you can say afterwards:
 
 | You say | What happens |
 |---|---|

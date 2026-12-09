@@ -1,11 +1,13 @@
 # Figures: pasted, or drawn by hand
 
-By default a figure is pasted unchanged (`[fig f.png 0.8]`): the user's own plots and diagrams. When the user
-wants the figures in their own hand, or there is no figure file (a TikZ picture, a figure only described in the
-sheet, a picture an image model made), draw it by hand: the engine redraws it with the writer's pen. Every line
-gets their stroke width and the same slow slide as their fraction bars and rules, long lines bow a little,
-circles do not close exactly, arrowheads are one quick V, shading becomes hatching, and every label is written
-with their own glyphs at the size of the text.
+Whether figures stay original or are drawn by hand is the user's choice: ask at intake (SKILL.md step 0, item 5),
+before the template, because hand-drawn labels add characters to it. Original (the default) pastes a figure
+unchanged (`[fig f.png 0.8]`): the user's own plots and diagrams. When the user wants the figures in their own
+hand, or there is no figure file (a TikZ picture, a figure only described in the sheet, a picture an image model
+made), draw it by hand: the engine redraws it with the writer's pen. Every line gets their stroke width and the
+same slow slide as their fraction bars and rules, long lines bow a little, circles do not close exactly,
+arrowheads are one quick V, shading becomes hatching, and every label is written with their own glyphs at the size
+of the text.
 
 **Never paste an image model's picture as it is.** Smooth, perfectly even lines, gradients, soft shading and its
 own lettering (a font, or a generic "handwriting") are what make a figure read as AI. Asking the model for a

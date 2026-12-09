@@ -126,7 +126,7 @@ python3 UltraPen-skill/ultrapen/scripts/selftest.py  # 输出 PASS 即可
 用我的笔迹写这份作业（hw3.tex），US Letter，单栏，蓝色墨水。附上我之前保存的字库。
 ```
 
-agent 会先问齐还缺的信息（纸张、文档、之前保存的 `*_library.zip`、颜色），把模板发给你，然后一路做下去。
+agent 会先问齐还缺的信息（纸张、文档、之前保存的 `*_library.zip`、颜色，以及插图保留原图还是用你的笔手画），把模板发给你，然后一路做下去。
 之后你可以这样说：
 
 | 你说 | 会发生什么 |

@@ -55,11 +55,11 @@ your harness's skills folder, its Python requirements are installed, and the sel
 Read `ultrapen/SKILL.md` and follow it from step 0. In short:
 
 - **Ask first, in one message, in the user's language:** paper (A4 or US Letter), the document (the
-  `.tex` source with figures is best; a PDF works; SKILL.md calls it "the sheet" whatever it is), their saved `*_library.zip` if they have one, and
-  colours. Wait for the answers.
+  `.tex` source with figures is best; a PDF works; SKILL.md calls it "the sheet" whatever it is), their saved `*_library.zip` if they have one,
+  colours, and (when there are figures) whether they stay original or are drawn by hand. Wait for the answers.
 - Every stage is one command: `python3 "$SKILL/scripts/hwcs.py" start | plan | ingest | supplement |
   render | elements | edit | editor | sketch | status`. Each prints a `NEXT:` line.
-- Figures stay as the original images unless the user wants them drawn by hand; then follow
+- Figures: pass the user's answer to `start` as `--figures original|hand`; for hand-drawn follow
   `ultrapen/references/figures.md`. Never paste an image model's picture as it is: it reads as AI.
 - The user's handwriting (library zip, `editor.html`, renders) is personal data. Keep it local; do not
   upload it or send it to other services. Image generation for missing glyphs only when the user asks.
