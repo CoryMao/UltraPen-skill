@@ -69,30 +69,9 @@ Then **view `hwcs/gen/review*.png`**:
 - Disable bad ones: `libtool.py disable hwcs/lib <id>`.
 - Re-run `qa.py coverage` to confirm nothing is still missing.
 
-## Optional: hand-drawn figures
+## Figures
 
-By default figures are pasted unchanged (exactly as in the original). If the user explicitly wants
-sketch-style figures, you can ask the image tool to redraw a figure "as a quick pen sketch on
-white paper, same labels". Then check every label and arrow against the original before using
-it. Two things make this work much better:
-
-- **Style reference for the labels.** Give the model a collage of 5-6 of the writer's real lines
-  from `LIB/natural/` (pick lines with capitals, small letters, digits, a fraction and brackets),
-  stacked on one white image, e.g. `hwcs/gen/handwriting_style_ref.png`. The labels then look like
-  their hand instead of a generic "handwriting" font.
-- **Clean white before use.** Generated images, JPEGs above all, have a near-white background with
-  compression noise (values around 245-254). Pasted as is, it shows as a faint grey box and the
-  automatic trim keeps the margins. Before putting a figure into `hwcs/figures/`, whiten near-white
-  pixels and crop tight (the renderer itself only whitens 248 and up):
-
-  ```bash
-  python3 - fig.png <<'PY'
-  import sys; from PIL import Image, ImageOps
-  p = sys.argv[1]; im = Image.open(p).convert('RGB')
-  im = im.point(lambda v: 255 if v >= 242 else v)                        # near-white -> white
-  box = ImageOps.invert(im.convert('L')).getbbox()
-  im.crop(box).save(p.rsplit('.', 1)[0] + '.png')                         # PNG: no new JPEG noise
-  PY
-  ```
-
-  Then point the `[fig ...]` line at the `.png`.
+Image generation here is for glyphs. For figures, never paste a generated picture as it is (its smooth lines,
+gradients and lettering read as AI): draw the figure by hand in the writer's pen, from a `.sketch` description or
+a traced picture, and use an image model only for plain line art without lettering. The steps and the prompt:
+[figures.md](figures.md).

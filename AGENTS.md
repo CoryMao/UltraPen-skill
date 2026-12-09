@@ -58,7 +58,9 @@ Read `ultrapen/SKILL.md` and follow it from step 0. In short:
   `.tex` source with figures is best; a PDF works; SKILL.md calls it "the sheet" whatever it is), their saved `*_library.zip` if they have one, and
   colours. Wait for the answers.
 - Every stage is one command: `python3 "$SKILL/scripts/hwcs.py" start | plan | ingest | supplement |
-  render | elements | edit | editor | status`. Each prints a `NEXT:` line.
+  render | elements | edit | editor | sketch | status`. Each prints a `NEXT:` line.
+- Figures stay as the original images unless the user wants them drawn by hand; then follow
+  `ultrapen/references/figures.md`. Never paste an image model's picture as it is: it reads as AI.
 - The user's handwriting (library zip, `editor.html`, renders) is personal data. Keep it local; do not
   upload it or send it to other services. Image generation for missing glyphs only when the user asks.
 
@@ -71,7 +73,7 @@ Read `ultrapen/SKILL.md` and follow it from step 0. In short:
   ```bash
   python3 ultrapen/scripts/selftest.py
   python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
-  python3 tests/test_align.py && python3 tests/test_pen.py
+  python3 tests/test_align.py && python3 tests/test_pen.py && python3 tests/test_sketch.py
   python3 tests/test_sheet_first.py          # about 1 minute
   ```
 

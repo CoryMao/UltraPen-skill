@@ -4,7 +4,8 @@ This skill turns a LaTeX or PDF cheat sheet, homework or notes into pages writte
 makes a handwriting template from your sheet itself (only the characters the sheet uses, plus
 sentences and formulas taken from it), on A4 or US Letter, cuts your glyphs and measures your
 writing habits from the filled template, and asks for anything still missing on a short supplement
-template. It keeps the original figures and colours, fits the writing size automatically, checks
+template. It keeps the original figures and colours (or redraws the figures by hand in your pen, labels in
+your handwriting), fits the writing size automatically, checks
 the library and every render automatically, and writes a lossless PDF for printing.
 
 ## Install
@@ -78,14 +79,15 @@ you a before | after picture. Each change can be undone, and the rest of the she
 - `scripts/label_freeform.py`: builds a glyph library from free-form handwriting photos (segment, label, build).
 - `scripts/libtool.py`: library tools: list, review sheets, disable/weight variants, mark a flagged variant ok, align variants with their kind and correct one by hand, import a font, add synthetic glyphs, merge, zip.
 - `scripts/tex_to_markup.py` and `scripts/pdf_to_markup.py`: convert the cheat sheet to markup and config.
+- `scripts/hwcs_sketch.py`: hand-drawn figures: draws a short `.sketch` description (axes, curves, hatching, arrows, nodes, labels) or traces a picture, in your pen with your labels (`references/figures.md`).
 - `scripts/imagegen.py`: generates missing glyphs via the harness's image tool or the OpenAI/Gemini API, only if you ask for it or cannot write a supplement template.
 - `scripts/qa.py`: checks: the library check (variants that may read as another character, bad cuts; once per library), coverage, text diff, the render check (overflow, lines touching, ink past the column edges, plus a few spot crops), full-proofread tiles, math/line zoom.
 - `scripts/make_template.py`: draws template pages (used by `plan_template.py`); also regenerates the generic template or makes box pages for given characters.
 - `scripts/selftest.py`: installation check (plans, fills, extracts and renders a small sample sheet).
 - `scripts/hwcs_*.py`: the engine (layout, math typesetting, rendering), the edit record and element numbers (`hwcs_edit.py`), the before | after comparison (`hwcs_compare.py`), glyph alignment (`hwcs_align.py`), the character set, library I/O and synthetic fallback glyphs.
-- `references/`: markup and config syntax, editing a rendered sheet (`edits.md`), the QA checklist and pitfalls, running the stages by hand (and other ways to build a library), the image-generation guide.
+- `references/`: markup and config syntax, editing a rendered sheet (`edits.md`), the QA checklist and pitfalls, running the stages by hand (and other ways to build a library), the image-generation guide, hand-drawn figures (`figures.md`).
 - `assets/`: the generic handwriting template on A4 (`handwriting_template.pdf`) and US Letter (`handwriting_template_letter.pdf`), 5 pages each, for writing a library before there is a sheet; their natural-writing pages alone (`*_natural.pdf`); their layouts; and the label font (DejaVu Sans; licence included).
-- `examples/math-stats/`: a complete 2-page A4 landscape cheat sheet (content, config, figures).
+- `examples/math-stats/`: a complete 2-page A4 landscape cheat sheet (content, config, figures, and the two figures as `.sketch` descriptions).
 - `examples/homework/`: one A4 portrait homework page in one column at a normal writing size.
 
 PolyForm Noncommercial License 1.0.0 (personal and other noncommercial use): see [`LICENSE`](../LICENSE) at the root of the repository. The DejaVu Sans font has its own licence (`assets/DejaVuSans-LICENSE.txt`).

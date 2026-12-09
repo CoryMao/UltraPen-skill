@@ -29,7 +29,7 @@ def rn(sd=1.0, mu=0.0):
 
 
 # warnings collected during layout (read by render_sheet / qa)
-WARN = {'missing': {}, 'unknown_cmd': {}, 'synth_used': {}}
+WARN = {'missing': {}, 'unknown_cmd': {}, 'synth_used': {}, 'sketch': {}}   # sketch: errors in a hand-drawn figure
 
 
 def warn(kind, key):
@@ -1994,7 +1994,11 @@ def parse_blocks(text, spans=None):
             fn = parts[1]
             fracw = 0.8
             for p in parts[2:]:
-                if p.startswith('crop='):
+                if p == 'hand':                 # traced and drawn again in the writer's pen (hwcs_sketch)
+                    opts['hand'] = True
+                elif p == 'notext':             # ... without the picture's lettering
+                    opts['notext'] = True
+                elif p.startswith('crop='):
                     opts['crop'] = tuple(int(float(v)) for v in p[5:].split(','))
                 elif p.startswith('trim='):
                     opts['trim'] = p[5:] not in ('0', 'false', 'no')
@@ -2275,7 +2279,11 @@ def shape_blocks(blocks, seed, ids=None, look=None, cache=None):
                 boxes.append((al, math_box(src, st)))
             sh['boxes'] = boxes
         elif k == 'fig':
-            sh['im'] = fig_image(b[1], b[3])
+            import hwcs_sketch as SK
+            if SK.is_sketch(b):                 # drawn by hand: labels written now, strokes at the column width
+                sh['sketch'] = SK.shape(b, block_color(look, bid, k, 'body'), sc, key)
+            else:
+                sh['im'] = fig_image(b[1], b[3])
             sh['frac'] = look.figw.get(bid, b[2]) if bid is not None else b[2]
             sh['file'] = b[1]
         if ck is not None:
@@ -2368,10 +2376,15 @@ def items_from_shapes(shapes, colw, warn_squeeze=True):
                 new.append(Item('display', box=bx, align=al, pad_top=(0.35 if j == 0 else 0.3) * sc,
                                 pad_bot=(0.35 if j == len(boxes) - 1 else 0.05) * sc, squeezed=sq))
         elif k == 'fig':
-            im = sh['im']
-            w = colw * sh['frac']
-            h = w * im.size[1] / im.size[0]
-            new.append(Item('fig', im=im, w=w, h=h, file=sh['file']))
+            if 'sketch' in sh:
+                import hwcs_sketch as SK
+                bx, _ = SK.build_fit(sh['sketch'], colw * sh['frac'])
+                new.append(Item('fig', box=bx, w=bx.w, h=bx.h, file=sh['file']))
+            else:
+                im = sh['im']
+                w = colw * sh['frac']
+                h = w * im.size[1] / im.size[0]
+                new.append(Item('fig', im=im, w=w, h=h, file=sh['file']))
         li = 0
         for it in new:
             it.bid = bid

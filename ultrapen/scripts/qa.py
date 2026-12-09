@@ -338,6 +338,8 @@ def cmd_check(a):
         problems.append('missing glyphs (drawn blank): ' + ''.join(sorted(w['missing'])))
     if w.get('unknown_cmd'):
         problems.append('unknown LaTeX commands: ' + ', '.join(sorted(w['unknown_cmd'])))
+    if w.get('sketch'):
+        problems.append('hand-drawn figure (references/figures.md): ' + '; '.join(sorted(w['sketch'])))
     if w.get('synth_used'):
         notes.append('synthetic stand-in glyphs used (write them on a supplement template for your own): ' +
                      ''.join(sorted(w['synth_used'])))

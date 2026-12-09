@@ -14,7 +14,8 @@ One block per line. Consecutive plain lines join into one paragraph (like Markdo
 | `$$ latex` | display formula, centred |
 | `$$> latex` | continuation line of the display above, right-aligned (use after a long first line) |
 | `$$< latex` | display line, left-aligned |
-| `[fig name.png 0.7]` | figure at 70% of the column width; options `trim=0` (keep margins), `crop=x0,y0,x1,y1` (pixels; `tex_to_markup.py` turns `\includegraphics[trim=..,clip]` and `viewport=` into it) |
+| `[fig name.png 0.7]` | figure at 70% of the column width; options `trim=0` (keep margins), `crop=x0,y0,x1,y1` (pixels; `tex_to_markup.py` turns `\includegraphics[trim=..,clip]` and `viewport=` into it), `hand` (traced and drawn again in the writer's pen), `notext` (with `hand`: without the picture's lettering) |
+| `[fig name.sketch 0.8]` | a figure drawn by hand from a short description, labels in the writer's handwriting ([figures.md](figures.md)) |
 | `[colbreak]` | start a new column |
 | `[space 0.8]` | vertical space (in x-heights) |
 | `%% ...` | comment (ignored) |

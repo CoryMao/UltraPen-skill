@@ -30,7 +30,10 @@ Ask in ONE message, in the user's language, and wait for the answers and files:
    (about 25 minutes of writing the first time; with a saved library only what is new, usually a
    few minutes).
 4. **Colours** (default: match the original - ink black, headings in the original heading
-   colour) and whether figures stay as the original images (default: yes, pasted unchanged).
+   colour) and whether figures stay as the original images (default: yes, pasted unchanged) or are
+   drawn by hand in their pen, labels in their handwriting
+   ([references/figures.md](references/figures.md)). Never paste an image model's picture as it is: its
+   smooth lines, gradients and lettering read as AI; the hand-drawn route uses only its geometry.
 
 Only if they cannot write a template: a handwriting font file or photos of their own notes (see
 [references/by-hand.md](references/by-hand.md)).
@@ -58,6 +61,7 @@ $H elements [--find TEXT] [--page P]    # element numbers of the last render (fo
 $H edit OP_JSON ... | --undo | --list   # apply edits; render shows before | after (step 8)
 $H editor [--serve]                     # graphical editor: offline page, or live on this computer
 $H edit --import "HWCS1:..."            # apply the code the editor exported
+$H sketch NAME.sketch | picture.png     # a hand-drawn figure: draw it alone, or start one from a picture
 ```
 
 A returning writer whose library covers the sheet: `start` (prints `nothing to write`), then
@@ -79,6 +83,9 @@ text), so ask for the compiled PDF if the user has it. Before the template:
   text extraction.
 - Explain (math words, hyphenation, moved headings) or fix every difference and every `suspect` line in
   `text_diff.txt`.
+- Every `tikzpicture` becomes `[fig tikzN.sketch 0.8]`, its TikZ source in the file as comments: describe
+  it there in sketch lines and check it with `$H sketch tikzN.sketch`
+  ([references/figures.md](references/figures.md)).
 - Check `config.json` against the original: orientation, pages, columns, margins, gutter, header,
   colours (the converter reads them from `geometry`, `\columnsep`, `fancyhdr` and the sheet's own heading
   macros, e.g. `{\large\bfseries\color{blue}#1\par}` -> `==`). Markup and
@@ -253,5 +260,8 @@ When the user asks what a control or a habit means ("what is word_dy?"), answer 
   writer's own.
 - Background is pure white. Ink and heading colours come from `config.json`, and `[[#hex|text]]`
   colours inline text.
-- Figures are pasted unchanged (auto-trimmed; `[fig f.png 0.7 trim=0]` or `crop=x0,y0,x1,y1`).
+- Figures are pasted unchanged (auto-trimmed; `[fig f.png 0.7 trim=0]` or `crop=x0,y0,x1,y1`), or drawn
+  by hand in the writer's pen: a `.sketch` description (`[fig f.sketch 0.8]`, best) or a picture traced
+  (`[fig f.png 0.8 hand notext]`); `$H sketch` previews one alone. How, and the prompt for an image model:
+  [references/figures.md](references/figures.md).
 - A complete worked example (math and statistics, 2 pages, A4 landscape, 4 columns) is in `examples/math-stats/`.

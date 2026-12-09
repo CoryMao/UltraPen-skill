@@ -45,8 +45,9 @@ Letter) and your document. Everything else it explains as it goes.
 - ∑ **Real math.** LaTeX formulas are typeset by hand: fractions, sums with limits, roots, matrices,
   cases, accents, stretched brackets.
 - 📐 **Fits itself.** A dense two-sided cheat sheet or a one-column homework page at your normal size: it
-  finds the largest handwriting size that fits your pages and columns, keeps your figures and colours,
-  and writes a lossless 600-dpi PDF on A4 or US Letter.
+  finds the largest handwriting size that fits your pages and columns, keeps your figures and colours
+  (or redraws the figures in your pen, labels in your handwriting), and writes a lossless 600-dpi PDF
+  on A4 or US Letter.
 - 🔍 **Checks its own work.** A library check flags glyphs that read as another character; a render check
   finds overflow, touching lines and ink past the column edge, and shows the riskiest spots.
 - 🖱️ **Edit by talking or clicking.** "Make this formula blue", "start Statistics on page 2", or point and
@@ -139,10 +140,11 @@ colours), sends you the template, and takes it from there. Things you can say af
 | "Make the variance formula blue" | Finds the element, changes only it, shows before and after |
 | "Start Statistics on page 2" | Adds a page break, keeps the handwriting size |
 | "The word 'gradient' looks off" | Redraws that word with other variants of your glyphs |
+| "Draw the figures by hand" | Redraws each figure in your pen from a short description or a traced picture, labels in your handwriting |
 | "Open the editor" | Sends an offline page: click elements, pick changes, paste back a short code |
 | "Finalize it" | 600-dpi PNG pages, a lossless PDF and your library zip |
 
-Every stage is also one command (`hwcs.py start / ingest / supplement / render / edit / editor`), listed
+Every stage is also one command (`hwcs.py start / ingest / supplement / render / edit / editor / sketch`), listed
 in [SKILL.md](ultrapen/SKILL.md).
 
 ## Examples
@@ -238,6 +240,7 @@ python3 tests/test_sheet_first.py                    # ~1 min, add --paper Lette
 python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
 python3 tests/test_align.py                         # ~30 s
 python3 tests/test_pen.py                           # ~5 s
+python3 tests/test_sketch.py                        # ~25 s
 ```
 
 The tests simulate a writer with font glyphs and planted habits, and check that the whole loop measures

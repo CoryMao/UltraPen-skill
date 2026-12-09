@@ -1049,9 +1049,29 @@ class Converter:
                 _, k = read_arg(body, k)
             _, k = read_opt(body, k)
             self.run(body[k:], inline=inline)
+        elif env == 'tikzpicture':
+            self.tikz(body)
         else:
             warn('environment ' + env)
             self.run(body, inline=inline)
+
+    def tikz(self, body):
+        """a TikZ picture: a .sketch to describe it in (its source kept there as comments), drawn by hand in the
+        writer's pen once described (references/figures.md)"""
+        n = sum(1 for f in self.figures if f.startswith('tikz')) + 1
+        name = f'tikz{n}.sketch'
+        if self.figdir_out:
+            os.makedirs(self.figdir_out, exist_ok=True)
+            path = os.path.join(self.figdir_out, name)
+            if not os.path.exists(path):
+                src = ['# ' + ln.rstrip() for ln in body.strip('\n').split('\n') if ln.strip()]
+                open(path, 'w', encoding='utf-8').write(
+                    '# A TikZ picture of the sheet. Describe it below in sketch lines (references/figures.md) so it is\n'
+                    '# drawn by hand in the writer\'s pen, then check it with: hwcs.py sketch ' + name + '\n'
+                    '# Its TikZ source:\n' + '\n'.join(src) + '\n')
+        warn(f'tikzpicture -> figures/{name}: describe it there (references/figures.md)')
+        self.figures.append(name)
+        self.block(f'[fig {name} 0.8]')
 
 
 def convert(path, figdir_out=None):

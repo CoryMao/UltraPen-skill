@@ -20,6 +20,10 @@ prints what to do next.  The work folder (default hwcs/) keeps the state in hwcs
   hwcs.py editor [--serve [--port 8765] [--open]]
                  the graphical editor: out/editor.html, one offline page to send to the user; --serve runs it
                  live on this computer (the page applies the changes and re-renders by itself)
+  hwcs.py sketch FIGURE [--width 0.8]
+                 a hand-drawn figure (references/figures.md): FIGURE.sketch is drawn alone at the sheet's size
+                 (out/sketch/NAME.png and NAME_grid.png); a picture (png/jpg) gets a .sketch to start from:
+                 traced in the writer's pen, its lettering left out to be written again
   hwcs.py status                        where things are
 
 --work DIR (before the command name) uses another work folder.  The scripts called are listed in SKILL.md;
@@ -524,6 +528,55 @@ def cmd_editor(a, st):
           f'On the user\'s own computer, hwcs.py editor --serve applies and re-renders live.')
 
 
+def cmd_sketch(a, st):
+    st.need('content', 'config')
+    import render_sheet as RS
+    import hwcs_engine as E
+    import hwcs_sketch as SK
+    figdir = st['figures'] or st.W('figures')
+    os.makedirs(figdir, exist_ok=True)
+    name = os.path.basename(a.figure)
+    if os.path.isfile(a.figure) and not os.path.exists(os.path.join(figdir, name)):
+        shutil.copy(a.figure, os.path.join(figdir, name))          # a picture from elsewhere joins the figures
+    lib = st['library']
+    cfg, blocks = RS.setup(st['config'], lib, [figdir], st['content'], lib=None if lib else E.Lib(None))
+    if not name.lower().endswith(SK.SKETCH_EXT):
+        if SK.find_file(name) is None:
+            raise SystemExit(f'{name}: not found in {", ".join(E.FIG_DIRS)}')
+        sk_name = name.rsplit('.', 1)[0] + '.sketch'
+        sk_path = os.path.join(figdir, sk_name)
+        if os.path.exists(sk_path):
+            print(f'{sk_path} exists already: drawing it (delete it to start again from the picture)')
+        else:
+            text, nw, nl = SK.starter(name)
+            open(sk_path, 'w', encoding='utf-8').write(text)
+            print(f'wrote {sk_path}: the picture traced without its lettering; {nw} labels found to write again'
+                  + (f', {nl} single letter-sized marks to check' if nl else ''))
+        name = sk_name
+    frac = a.width
+    for b in blocks:
+        if b[0] == 'fig' and b[1] == name and a.width is None:
+            frac = b[2]
+    frac = 0.8 if frac is None else frac
+    geo = RS.Geometry(cfg)
+    rep = st.W('out', 'report.json')
+    xh = json.load(open(rep, encoding='utf-8'))['xh_mm'] if os.path.exists(rep) else \
+        sum(cfg['xh_range_mm']) / 2
+    colw = geo.cols(xh)[0]
+    out_dir = st.W('out', 'sketch')
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, name.rsplit('.', 1)[0] + '.png')
+    probs = SK.preview(('fig', name, frac, {'crop': None, 'trim': True}), xh, colw, out)
+    print(f'wrote {out} and {out.rsplit(".", 1)[0]}_grid.png (x-height {xh:.2f} mm, {frac:g} of a {geo.cols(xh)[2]:.0f} '
+          f'mm column' + ('' if lib else '; no library yet: placeholder glyphs') + ')')
+    for p in probs:
+        print('  PROBLEM ' + p)
+    used = any(b[0] == 'fig' and b[1] == name for b in blocks)
+    print(f'\nNEXT: view both images and compare with the original figure: every curve, arrow and label there, '
+          f'labels clear of the lines (move them with the grid). Edit {os.path.join(figdir, name)} and run this '
+          f'again until it reads right' + ('' if used else f'; then put [fig {name} {frac:g}] in content.md') + '.')
+
+
 def targets_of(op, blocks, ids):
     """element ids whose look an op changes, for the before | after comparison (at most a few for global ops)"""
     if op.get('id') is not None:
@@ -593,14 +646,17 @@ def main():
     p.add_argument('--serve', action='store_true', help='live mode on this computer (a local server)')
     p.add_argument('--port', type=int, default=8765)
     p.add_argument('--open', action='store_true', help='open it in the default browser')
+    p = sp.add_parser('sketch')
+    p.add_argument('figure', help='NAME.sketch to draw, or a picture to start one from')
+    p.add_argument('--width', type=float, help='share of the column width (default: as in content.md, else 0.8)')
     sp.add_parser('status')
     a = ap.parse_args()
     st = State(os.path.abspath(a.work))
     t0 = time.time()
     {'start': cmd_start, 'plan': cmd_plan, 'ingest': cmd_ingest, 'supplement': cmd_supplement,
      'render': cmd_render, 'status': cmd_status, 'elements': cmd_elements, 'edit': cmd_edit,
-     'editor': cmd_editor}[a.cmd](a, st)
-    if a.cmd not in ('status', 'elements', 'edit', 'editor'):
+     'editor': cmd_editor, 'sketch': cmd_sketch}[a.cmd](a, st)
+    if a.cmd not in ('status', 'elements', 'edit', 'editor', 'sketch'):
         print(f'({time.time() - t0:.0f}s)')
 
 

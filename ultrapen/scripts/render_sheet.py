@@ -410,7 +410,10 @@ def draw_item(cv, it, x0, Y0, XH, colw, tilt=None, drift=None):
         cv.draw_box(b, x0 + bx * XH, Y0 + (it.pad_top + b.h) * XH)
     elif it.kind == 'fig':
         fx = x0 + (colw - it.w) / 2 * XH
-        cv.image(it.im, fx, Y0 + 0.35 * XH, it.w * XH, it.h * XH)
+        if getattr(it, 'box', None) is not None:          # drawn by hand (hwcs_sketch): strokes and glyphs
+            cv.draw_box(it.box, fx, Y0 + (0.35 + it.h) * XH)
+        else:
+            cv.image(it.im, fx, Y0 + 0.35 * XH, it.w * XH, it.h * XH)
 
 
 def display_x(it, colw):
@@ -609,6 +612,8 @@ def make(sh, out_dir, dpi, xh=None, png_level=3, pdf=True, log=print, shape_cach
         log('synthetic fallback glyphs used: ' + ''.join(sorted(w['synth_used'])))
     if w['unknown_cmd']:
         log('unknown LaTeX commands: ' + ', '.join(sorted(w['unknown_cmd'])))
+    if w.get('sketch'):
+        log('hand-drawn figure problems: ' + '; '.join(sorted(w['sketch'])))
     if len(cols) > int(cfg['pages']) * geo.NCOL:
         log(f'WARNING: content overflows to {len(cols)} columns ({math.ceil(len(cols) / geo.NCOL)} pages)'
             + (' - the size is locked: hwcs.py edit --unlock fits it again' if report['xh_locked'] else ''))

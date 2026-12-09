@@ -43,7 +43,7 @@ agent 会装好技能，跑一个约 20 秒的自检，然后问你纸张大小�
 - ∑ **真正的数学排版。** LaTeX 公式按手写排版：分数、带上下限的求和、根号、矩阵、分段函数、重音符号、
   可伸缩括号。
 - 📐 **自动排版。** 不管是密密麻麻的双面四栏小抄，还是正常字号的单栏作业，都会自动找出能放进指定页数
-  和栏数的最大字号，保留原图和颜色，输出 A4 或 US Letter 的 600 dpi 无损 PDF。
+  和栏数的最大字号，保留原图和颜色（也可以用你的笔把图重画一遍，标注用你的字），输出 A4 或 US Letter 的 600 dpi 无损 PDF。
 - 🔍 **自动检查。** 字库检查会找出像别的字符的字形；渲染检查会找出溢出、行与行相碰、墨迹越过栏边，
   并截出最容易出错的几处给你看。
 - 🖱️ **说一句或点一下就能改。** “这条公式改成蓝色”“统计部分从第 2 页开始”，或者在离线编辑页面里直接点选。
@@ -135,10 +135,11 @@ agent 会先问齐还缺的信息（纸张、文档、之前保存的 `*_library
 | “把方差那条公式改成蓝色” | 找到那个元素，只改它，给你看修改前后的对比 |
 | “统计部分从第 2 页开始” | 加一个分页，字号保持不变 |
 | “gradient 这个词看着别扭” | 用你其他的字形变体重写这个词 |
+| “把图改成手画的” | 按一段简短的描述或一张描摹的图片，用你的笔重画每张图，标注用你的字 |
 | “打开编辑器” | 发给你一个离线网页：点选元素、选修改，把一段短代码贴回来 |
 | “定稿” | 600 dpi 的 PNG 页面、无损 PDF，以及你的字库 zip |
 
-每个阶段也都是一条命令（`hwcs.py start / ingest / supplement / render / edit / editor`），见
+每个阶段也都是一条命令（`hwcs.py start / ingest / supplement / render / edit / editor / sketch`），见
 [SKILL.md](ultrapen/SKILL.md)。
 
 ## 示例
@@ -228,6 +229,7 @@ python3 tests/test_sheet_first.py                    # 约 1 分钟，加 --pape
 python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
 python3 tests/test_align.py                         # 约 30 秒
 python3 tests/test_pen.py                           # 约 5 秒
+python3 tests/test_sketch.py                        # 约 25 秒
 ```
 
 测试用字体字形模拟一位书写者并预设书写习惯，检查整个流程能把这些习惯测回来。欢迎提 Issue 和 PR；

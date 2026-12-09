@@ -1,0 +1,22 @@
+# The normal curve with the 68-95-99.7 rule, drawn by hand in the writer's pen (references/figures.md).
+# Use it instead of the picture: [fig normal_68_95.sketch 0.9]
+view -3.7 3.7 0 0.74
+aspect 0.5
+xaxis 0
+hatch pdf(x) from -1 to 1 dark
+hatch pdf(x) from -2 to -1 medium
+hatch pdf(x) from 1 to 2 medium
+hatch pdf(x) from -3 to -2 light
+hatch pdf(x) from 2 to 3 light
+line -1 0  -1 0.242
+line 1 0  1 0.242
+line -2 0  -2 0.054
+line 2 0  2 0.054
+plot pdf(x) from -3.6 to 3.6 heavy
+arrow -1 0.47  1 0.47 <->
+text 0 0.47 "68%" above
+arrow -2 0.58  2 0.58 <->
+text 0 0.58 "95%" above
+arrow -3 0.69  3 0.69 <->
+text 0 0.69 "99.7%" above
+xticks -3 "$\mu-3\sigma$" -2 "$-2\sigma$" -1 "$-\sigma$" 0 "$\mu$" 1 "$+\sigma$" 2 "$+2\sigma$" 3 "$\mu+3\sigma$"

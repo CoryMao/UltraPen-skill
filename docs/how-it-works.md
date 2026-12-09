@@ -70,7 +70,17 @@ slant. Shapes are never warped.
 
 `render_sheet.py` finds the largest handwriting size that fits the target pages and columns (binary
 search), then writes PNG pages and a PDF that holds exactly the PNG pixels (the PNG stream is copied
-into the PDF unchanged). Figures are pasted unchanged; colours come from the config.
+into the PDF unchanged). Figures are pasted unchanged, or drawn by hand (below); colours come from the config.
+
+### Hand-drawn figures
+
+A picture from an image model looks machine-made next to handwriting: even lines, smooth gradients, typeset
+lettering. `hwcs_sketch.py` draws a figure with the same stroke code as the writing instead: from a short
+`.sketch` description (axes, `plot pdf(x)`, hatching, arrows, nodes and edges, labels in markup), or by tracing
+a picture to its centre lines and grey areas to hatching. Every line is drawn in the writer's pen with their
+sliding-line habit, a small bow and overshoot, arrowheads as one V, circles that do not quite close; labels
+are written with their glyphs. Drawing is seeded by the figure, so a figure looks the same on every render.
+`hwcs.py sketch` previews one alone with a grid for placing labels. See `ultrapen/references/figures.md`.
 
 ### Realism
 
@@ -150,3 +160,4 @@ measures those habits back and renders without problems:
 | `tests/test_realism.py` | clipped gaps, baseline drift, math play, risky spot crops, lines in the pen, sliding lines | ~20 s |
 | `tests/test_align.py` | boxes written off the guide lines: every variant aligned with its kind, manual corrections, undo | ~30 s |
 | `tests/test_pen.py` | one pen width at every size; `**bold**` as a highlighter stroke behind normal writing | ~5 s |
+| `tests/test_sketch.py` | `.sketch` figures in the writer's pen, mistakes reported by line, tracing a picture (glow, vignette, lettering), TikZ import | ~25 s |

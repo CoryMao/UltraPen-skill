@@ -149,7 +149,10 @@ def inventory(blocks, cfg, geo):
     """every glyph the sheet needs, with counts (layout with an empty library: each request is 'missing')"""
     E.set_library(E.Lib(None, auto_synth=False), calibrated=False)
     E.reset_warnings()
-    E.build_items([b for b in blocks if b[0] != 'fig'], geo.cols(1.2)[0] - 0.3, cfg['seed'])
+    import hwcs_sketch as SK
+    E.build_items([b for b in blocks if b[0] != 'fig' or (SK.is_sketch(b) and b[1].lower().endswith(SK.SKETCH_EXT)
+                                                          and not SK.missing_files(b))],
+                  geo.cols(1.2)[0] - 0.3, cfg['seed'])        # a sketch's labels are written in the hand too
     raw = Counter(E.WARN['missing'])
     unknown = {k: v for k, v in E.WARN['unknown_cmd'].items() if not k.startswith('[')}
     for k in [k for k in raw if len(k) != 1]:      # not a character: report it, never ask for a box
@@ -484,16 +487,17 @@ def main():
         notes.append(f'only {from_sheet} sentences found on the sheet; {nsent - from_sheet} generic ones added')
 
     # 3. dry run (the writer's library when there is one, else printed glyphs)
+    import hwcs_sketch as SK
     figs_missing = []
     for b in blocks:
         if b[0] == 'fig':
-            try:
-                E.fig_image(b[1], b[3])
-            except FileNotFoundError:
+            gone = SK.missing_files(b)
+            if gone:
                 figs_missing.append(b[1])
+                for g in gone:
+                    fix.append(f'figure {g}' + (f' (drawn in {b[1]})' if g != b[1] else '') +
+                               f' not found (looked in {", ".join(E.FIG_DIRS)}): add it or pass --figures DIR')
     run_blocks = [b for b in blocks if not (b[0] == 'fig' and b[1] in figs_missing)]
-    for f in figs_missing:
-        fix.append(f'figure {f} not found (looked in {", ".join(E.FIG_DIRS)}): add it or pass --figures DIR')
     dlib = E.Lib(libdir) if libdir else flib
     dr = dry_run(run_blocks, cfg, geo, dlib, calibrated=returning, preview_dir=a.out if a.preview else None)
     dr['glyphs'] = 'your library' if returning else 'printed glyphs (layout estimate)'
