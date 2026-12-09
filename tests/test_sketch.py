@@ -13,8 +13,12 @@
 5. in a whole render: [fig f.sketch] and [fig f.png hand] are drawn as ink (no pasted pixels), the render check has no
    sketch problem; a sketch's label characters are part of the template's inventory;
 6. a .tex tikzpicture becomes [fig tikz1.sketch 0.8] with its source kept; start lists pictures and drawn figures
-   and reminds of the original or hand-drawn choice, --figures hand stops before the template; hwcs.py sketch starts a .sketch from a
-   picture and draws it.
+   and reminds of the original or hand-drawn choice, --figures hand stops before the template; hwcs.py sketch starts a
+   .sketch from a picture and draws it;
+7. tables (matrix, grid), arcs, braces, ellipse/diamond/box nodes (w=, fill= as a highlighter, shaded), edges with an
+   arrowhead only when asked, `and` regions, labels on two lines, **bold** labels highlighted where they are, labels
+   stepping clear of lines (and reported when they cannot), unknown colours reported;
+8. a phone photo of a page: the desk, the spiral, the page edge and a shadow are not traced; a faint pencil line is.
 """
 import argparse, json, math, os, shutil, subprocess, sys, tempfile
 import numpy as np
@@ -66,6 +70,25 @@ def picture(path):
     Image.fromarray(im).save(path, quality=90)
 
 
+def photo(path):
+    """a phone photo of a pencil drawing on a dark desk: the page lit unevenly with a shadow along its left edge, a
+    spiral's holes, a box and a fainter line"""
+    h, w = 700, 1000
+    yy, xx = np.mgrid[0:h, 0:w]
+    im = (55 + 15 * xx / w).astype(np.float32)                                # the desk
+    page = (xx > 120) & (xx < 930) & (yy > 40) & (yy < 660)
+    im[page] = (238 - 12 * yy / h)[page]
+    shadow = page & (xx < 200)
+    im[shadow] -= (45 * (200 - xx) / 80.0)[shadow]                           # a shadow from the left
+    im = np.repeat(im[..., None], 3, 2)
+    im = np.clip(im, 0, 255).astype(np.uint8).copy()
+    for y in range(80, 640, 45):                                             # the spiral's holes
+        cv2.circle(im, (100, y), 14, (20, 20, 20), -1, cv2.LINE_AA)
+    cv2.rectangle(im, (350, 200), (650, 420), (140, 140, 145), 4, cv2.LINE_AA)  # pencil
+    cv2.line(im, (300, 560), (800, 540), (172, 172, 172), 3, cv2.LINE_AA)       # pressed more lightly
+    Image.fromarray(im).save(path, quality=88)
+
+
 def stroke_width(img, XH):
     m = (np.asarray(img.convert('L')) < 128).astype(np.uint8)
     dt = cv2.distanceTransform(np.pad(m, 1), cv2.DIST_L2, 3)
@@ -82,7 +105,7 @@ def main():
     if not os.path.exists(os.path.join(lib, 'index.json')):
         run([os.path.join(SCRIPTS, 'libtool.py'), 'add-font', lib, os.path.join(SKILL, 'assets', 'DejaVuSans.ttf'),
              '--variants', '1', '--chars',
-             'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,%+-*μσ<>()=|'])
+             'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,%+-*μσ<>()=|?'])
     import hwcs_engine as E
     import hwcs_sketch as SK
     E.set_style({})
@@ -251,6 +274,97 @@ def main():
     check('NEXT: draw the figures by hand' in out and 'chart.jpg' in out.split('NEXT:')[-1]
           and not os.path.exists(os.path.join(st2, 'template')),
           'start --figures hand stops before the template and lists the pictures to redraw')
+
+    print('7. richer figures: tables, arcs, braces, node shapes, regions, a highlighter, labels kept clear')
+    E.FIG_DIRS[:] = [EXFIG, tmp]
+    E.set_library(E.Lib(lib), calibrated=False)          # the inventory above counted with an empty library
+    E.reset_warnings()
+    open(os.path.join(tmp, 'rich.sketch'), 'w').write('\n'.join([
+        'view 0 12 0 8', 'aspect 0.6667',
+        'matrix 0 4 3 7 "0 1 1" "1 $x$ 0" ". 2 3"',
+        'grid 4 4 6 6 2 2',
+        'arc 8 5 1 0 90 "a"',
+        'brace 0 3.8 3 3.8 "n" mirror',
+        'node A 1 1.5 "Sun" circle',
+        'node B 4.5 1.5 "ab" ellipse',
+        'node C 7.5 1.5 "x" diamond fill=yellow',
+        'node D 10.5 1.5 "box" box w=2 h=1.2 shaded',
+        'edge A B',
+        'edge B C ->',
+        'hatch circle 9 6.5 1 and circle 10.2 6.5 1',
+        'text 6 7.5 "two\\\\lines"',
+        'text 10.5 3.6 "**hi**"']) + '\n')
+    b = ('fig', 'rich.sketch', 1.0, {'crop': None, 'trim': True})
+    S = SK.shape(b, (0, 0, 0), 1.0, (21, 1, 0))
+    check(not E.WARN['sketch'], f'every new command understood ({dict(E.WARN["sketch"])})')
+    texts = [op for op in S.ops if op[0] == 'text']
+    check(len(texts) == 10 and sum(op[0] == 'grid' for op in S.ops) == 2,
+          f'matrix: a grid and its 8 entries (an empty cell skipped); {len(texts)} labels in all')
+    two = [op for op in texts if op[3].d > 1.2]
+    check(len(two) == 1, 'a label with \\\\ is written on two lines')
+    box, info = SK.build_fit(S, 60.0)
+    x0, x1, y0, y1 = info['view']
+    sx, sy = info['W'] / (x1 - x0), info['H'] / (y1 - y0)
+    data = lambda p: ((p[0] - info['ox']) / sx + x0, (p[1] - info['oy']) / sy + y0)
+    hat = [data(p) for it in box.items if it['k'] == 's' and it.get('soft') and not it.get('wash')
+           for p in it['pts'] if data(p)[1] > 5.2]
+    tol = 0.15
+    ok = hat and all(math.hypot(x - 9, y - 6.5) < 1 + tol and math.hypot(x - 10.2, y - 6.5) < 1 + tol for x, y in hat)
+    check(bool(ok), f'hatch A and B stays where both are ({len(hat)} points)')
+    wash = [it for it in box.items if it.get('wash')]
+    check(len(wash) >= 1, 'fill=yellow colours the node in with a highlighter')
+    counts = []
+    for arrow in ('', ' ->'):
+        open(os.path.join(tmp, 'edge.sketch'), 'w').write(f'view 0 4 0 1\nnode A 0.5 0.5 "a"\nnode B 3.5 0.5 "b"\n'
+                                                          f'edge A B{arrow}\n')
+        bx, _ = SK.build_fit(SK.shape(('fig', 'edge.sketch', 1.0, {'crop': None, 'trim': True}), (0, 0, 0), 1.0,
+                                      (23, 1, 0)), 30.0)
+        counts.append(sum(1 for it in bx.items if it['k'] == 's'))
+    check(counts[1] == counts[0] + 1, f'an edge has an arrowhead only when asked ({counts[0]} and {counts[1]} strokes)')
+    fr = SK.node_frame(None, 'ellipse', 4, 2)
+    check(abs(SK.frame_dist(fr, 'ellipse', (1, 0)) - 2) < 1e-6 and abs(SK.frame_dist(fr, 'ellipse', (0, 1)) - 1) < 1e-6
+          and abs(SK.frame_dist((2, 1), 'diamond', (0.7071, 0.7071)) - 1 / (0.7071 / 2 + 0.7071)) < 1e-3,
+          'edges meet ellipse and diamond frames')
+    for t in ('Sun', 'box', 'x'):
+        lb = SK.label_box(t, 0.9, (0, 0, 0), None)
+        r = SK.node_frame(lb, 'circle')[0]
+        check(r >= math.hypot(SK.ink_width(lb) / 2, (lb.h + lb.d) / 2) + 0.1, f'a circle node is roomy round "{t}"')
+    XH = 30.0
+    cv = E.Canvas(int(box.w * XH) + 80, int(box.h * XH) + 80, XH)
+    cv.draw_box(box, 40, 40 + box.h * XH)
+    img = np.asarray(Image.fromarray(cv.compose()).convert('RGB')).astype(int)
+    Image.fromarray(img.astype(np.uint8)).save(os.path.join(tmp, 'rich.png'))
+    yel = (img[..., 0] > 200) & (img[..., 1] > 180) & (img[..., 2] < img[..., 1] - 40)
+    px = lambda x, y: (40 + (x - x0) * sx * XH + info['ox'] * XH, 40 + box.h * XH - ((y - y0) * sy + info['oy']) * XH)
+    cx, cy = px(7.5, 1.5)
+    hx, hy = px(10.5, 3.6)
+    near = lambda X, Y, r: yel[max(0, int(Y - r)):int(Y + r), max(0, int(X - r)):int(X + r)].sum()
+    check(near(cx, cy, 0.6 * XH) > 30, 'the highlighter shows inside the node')
+    check(near(hx, hy, 1.2 * XH) > 30, '**bold** in a label: the highlighter under the label, not at the figure\'s foot')
+    E.reset_warnings()
+    open(os.path.join(tmp, 'clear.sketch'), 'w').write('\n'.join([
+        'view 0 20 0 8', 'aspect 0.4', 'line 0 2 20 2', 'line 0 2.4 20 2.4', 'text 10 2 "abc" above',
+        'line 0 6 20 6', 'text 10 6 "xyz"', 'line 0 0 1 1 color=chartreuse']) + '\n')
+    S = SK.shape(('fig', 'clear.sketch', 1.0, {'crop': None, 'trim': True}), (0, 0, 0), 1.0, (22, 1, 0))
+    check(any('unknown colour' in w for w in E.WARN['sketch']), 'an unknown colour is reported')
+    box, info = SK.build_fit(S, 40.0)
+    check(info['touch'] == ['xyz'], f'a label set on a line steps clear of it; one centred on a line is reported '
+                                     f'({info["touch"]})')
+
+    print('8. a photo of a page')
+    photo(os.path.join(tmp, 'page.jpg'))
+    tr = SK.trace('page.jpg')
+    pts = np.vstack([s_['pts'] for s_ in tr['strokes']]) if tr['strokes'] else np.zeros((0, 2))
+    W_ = tr['w']
+    inside_page = (pts[:, 0] > 125 / 1000) & (pts[:, 0] < 925 / 1000) & (pts[:, 1] > (700 - 655) / 1000) & \
+        (pts[:, 1] < (700 - 45) / 1000)
+    check(len(pts) and inside_page.all() and not tr['fills'],
+          f'only the page is traced: no desk, spiral, page edge or shadow ({len(tr["fills"])} shaded areas, '
+          f'{int((~inside_page).sum())} points off the page)')
+    faint = [s_ for s_ in tr['strokes'] if s_['len'] > 0.3 and np.all(np.abs(s_['pts'][:, 1] - (700 - 550) / 1000) < 0.03)]
+    check(len(faint) >= 1, 'the faint pencil line is traced')
+    inbox = sum(s_['len'] for s_ in tr['strokes'] if np.all((s_['pts'][:, 0] > 0.34) & (s_['pts'][:, 0] < 0.66)))
+    check(inbox > 0.9, f'the box is traced (strokes {inbox:.2f} long, its outline 1.04)')
 
     print(f'files in {tmp}')
     if FAILS:

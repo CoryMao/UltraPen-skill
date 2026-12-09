@@ -463,6 +463,8 @@ class Box:
             it2['y'] = it['y'] + dy
             if 'pts' in it:
                 it2['pts'] = [(px + dx, py + dy) for (px, py) in it['pts']]
+            if 'hl_y' in it:
+                it2['hl_y'] = it['hl_y'] + dy
             self.items.append(it2)
         self.tall = self.tall or other.tall
 
@@ -2573,6 +2575,9 @@ class Canvas:
         from hwcs_synth import catmull, resample
         XH = self.XH
         pts = np.array([(X + px * XH, Y - py * XH) for px, py in it['pts']], float)
+        if it.get('wash'):                    # colouring in with a highlighter (a figure's filled shape)
+            self.wash(it['color'], pts, it['thick'] * XH)
+            return
         P = resample(catmull(pts, 16), 0.7) if len(pts) >= 2 else pts
         SSf = 3
         thick, thin = it['thick'] * XH, it['thin'] * XH
@@ -2604,16 +2609,22 @@ class Canvas:
             else:
                 self.stroke(it, X, Y)
             if it.get('hl'):
+                yb = it.get('hl_y')                  # a figure's label: its own baseline in the box
                 if it['k'] == 'g':
                     a, b, sz = ink_left(it), ink_right(it), it['s']
                 else:
                     xs = [px for px, _ in it['pts']]
                     a, b, sz = min(xs), max(xs), None
+                if run is not None and yb is not None and run[3] and abs(yb - run[3][-1]) > 0.3:
+                    self._hl_add(run, X, Y)          # another of the figure's labels
+                    run = None
                 if run is None:
-                    run = [a, b, []]
+                    run = [a, b, [], []]
                 run[0], run[1] = min(run[0], a), max(run[1], b)
                 if sz:
                     run[2].append(sz)
+                if yb is not None:
+                    run[3].append(yb)
             elif it['k'] == 'g':
                 if run is not None:
                     self._hl_add(run, X, Y)
@@ -2624,8 +2635,9 @@ class Canvas:
             self._hl_add(run, X, Y)
 
     def _hl_add(self, run, X, Y):
-        a, b, ss = run
-        self.hl.append((X + a * self.XH, X + b * self.XH, Y, float(np.median(ss)) if ss else 1.0))
+        a, b, ss, ys = run
+        yb = float(np.median(ys)) if ys else 0.0
+        self.hl.append((X + a * self.XH, X + b * self.XH, Y - yb * self.XH, float(np.median(ss)) if ss else 1.0))
 
     def highlight(self):
         """draw a highlighter stroke behind each run of highlighted words drawn since the last call (one stroke for
@@ -2690,6 +2702,26 @@ class Canvas:
         a = (0.72 + rng.normal(0, 0.03)) * (1 + streak + 0.12 * edge + ends * 0.35)
         A = np.clip(a * inside, 0, 1)
         self._mark(col, gx0, gy0, (A * 255 + 0.5).astype(np.uint8))
+
+    def wash(self, col, P, width):
+        """a highlighter run along the page points P (back and forth over a shape), width px wide: its own layer
+        under the ink, like a highlighted word"""
+        if len(P) < 2:
+            return
+        r = width / 2
+        x0, y0 = int(P[:, 0].min() - r - 2), int(P[:, 1].min() - r - 2)
+        x1, y1 = int(P[:, 0].max() + r + 3), int(P[:, 1].max() + r + 3)
+        F = 2
+        q = np.round((P - [x0, y0]) * F).astype(np.int32)
+        acc = np.zeros(((y1 - y0) * F, (x1 - x0) * F), np.float32)
+        th = max(1, int(round(width * F)))
+        for i in range(len(q) - 1):                  # each pass on its own: where two overlap it is darker
+            can = np.zeros_like(acc, dtype=np.uint8)
+            cv2.line(can, tuple(int(v) for v in q[i]), tuple(int(v) for v in q[i + 1]), 255, th, cv2.LINE_AA)
+            a = can.astype(np.float32) * (0.45 / 255)
+            acc = 1 - (1 - acc) * (1 - a)
+        patch = cv2.resize((acc * 255 + 0.5).astype(np.uint8), (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
+        self._mark(col, x0, y0, patch)
 
     def _mark(self, col, x0, y0, patch):
         ph, pw = patch.shape

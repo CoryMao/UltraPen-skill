@@ -35,7 +35,9 @@ def is_sketch(b):
 TOK = re.compile(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'|(\S+)')
 HEX = re.compile(r'^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$')
 FLAGS = {'->', '<-', '<->', '--', 'dashed', 'dotted', 'heavy', 'smooth', 'closed', 'open', 'light', 'medium',
-         'dark', 'cross', 'circle', 'box', 'plain', 'round', 'notrim', 'filled', 'notext'}
+         'dark', 'cross', 'circle', 'box', 'plain', 'round', 'notrim', 'filled', 'notext', 'ellipse', 'diamond',
+         'shaded', 'mirror', 'nogrid', 'wash'}
+NODE_KINDS = ('circle', 'box', 'round', 'plain', 'ellipse', 'diamond')
 POS = {'c': (0, 0), 'center': (0, 0), 'centre': (0, 0), 'on': (0, 0),
        'n': (0, 1), 'above': (0, 1), 's': (0, -1), 'below': (0, -1), 'e': (1, 0), 'right': (1, 0),
        'w': (-1, 0), 'left': (-1, 0), 'ne': (1, 1), 'above-right': (1, 1), 'nw': (-1, 1), 'above-left': (-1, 1),
@@ -175,10 +177,38 @@ class Shape:
         self.ops = []
         self.seed = 0
         self.file = ''
+        self.names = {}           # id(label box) -> its text, for the report
+
+
+def split_lines(text):
+    """a label's lines: apart at \\\\ outside $...$"""
+    out, cur, inm, i = [], '', False, 0
+    while i < len(text):
+        if text[i] == '$' and (i == 0 or text[i - 1] != '\\'):
+            inm = not inm
+        if not inm and text.startswith('\\\\', i):
+            out.append(cur.strip())
+            cur, i = '', i + 2
+            continue
+        cur += text[i]
+        i += 1
+    return out + [cur.strip()]
 
 
 def label_box(text, size, color, key):
-    """a label in the writer's hand: one line of text and inline math, like a line of the sheet"""
+    """a label in the writer's hand: a line of text and inline math, like a line of the sheet; lines apart at \\\\
+    are stacked, each centred"""
+    lines = split_lines(text)
+    if len(lines) > 1:
+        boxes = [label_box(t, size, color, None if key is None else tuple(key) + (k,)) for k, t in enumerate(lines)]
+        W = max(b.w for b in boxes)
+        out = E.Box(W, 0.0, 0.0)
+        ls = 1.75 * size
+        for k, b in enumerate(boxes):
+            out.add(b, (W - b.w) / 2, -k * ls)
+        out.h = boxes[0].h
+        out.d = (len(boxes) - 1) * ls + boxes[-1].d
+        return out
     chunks = E.para_chunks(text, size=size, color=color, key=key)
     b = E.Box(0.0, 0.0, 0.0)
     x = 0.0
@@ -249,7 +279,9 @@ def shape(b, color=(0, 0, 0), scale=1.0, key=None):
         k = None if key is None else tuple(key) + (9000 + nlab[0],)
         if k is None:
             E.keyed(S.seed, 9000 + nlab[0])
-        return label_box(text, size if size else lsize, col if col is not None else ink, k)
+        bx = label_box(text, size if size else lsize, col if col is not None else ink, k)
+        S.names[id(bx)] = text
+        return bx
 
     for c in cmds:                            # view, aspect and label size hold for the whole figure
         try:
@@ -271,13 +303,13 @@ def shape(b, color=(0, 0, 0), scale=1.0, key=None):
             continue
         try:
             a = Args(c, {'node': 1, 'edge': 2}.get(c.name, 0))
-            col = E.color_by_name(a.kv['color']) if 'color' in a.kv else ink
+            col = colour(a.kv['color']) if 'color' in a.kv else ink
             size = float(a.kv['size']) * scale if 'size' in a.kv else lsize
             st = {'col': col, 'flags': a.flags, 'kv': a.kv, 'where': c.where()}
             n = c.name
             if n == 'color':
                 v = (a.words + a.strs + [None])[0] or (a.kv.get('color'))
-                ink = color if v in (None, 'ink', 'body', 'default') else E.color_by_name(v)
+                ink = color if v in (None, 'ink', 'body', 'default') else colour(v)
             elif n in ('line', 'arrow', 'curve'):
                 pts = pairs(a, c, 2)
                 fl = set(a.flags)
@@ -338,10 +370,14 @@ def shape(b, color=(0, 0, 0), scale=1.0, key=None):
                 S.ops.append(('ticks', axis, ticks, xaxis_y[0] if axis == 'x' else yaxis_x[0], st))
             elif n == 'node':
                 if not a.words or len(a.nums) < 2:
-                    raise SketchError('node takes NAME x y "label" [circle|box|round|plain]')
-                kind = next((f for f in ('circle', 'box', 'round', 'plain') if f in a.flags), 'circle')
+                    raise SketchError('node takes NAME x y "label" [circle|box|round|ellipse|diamond|plain]')
+                kind = next((f for f in NODE_KINDS if f in a.flags), 'circle')
                 lb = lab(a.strs[0], size, col) if a.strs else None
-                nodes[a.words[0]] = (a.nums[0], a.nums[1], kind, lb)
+                fill = a.kv.get('fill')
+                opts = {'w': num(a.kv['w']) if 'w' in a.kv else 0.0, 'h': num(a.kv['h']) if 'h' in a.kv else 0.0,
+                        'fill': None if fill is None else col if fill == 'ink' else colour(fill),
+                        'shaded': 'shaded' in a.flags}
+                nodes[a.words[0]] = (a.nums[0], a.nums[1], kind, lb, opts)
                 S.ops.append(('node', a.words[0], st))
             elif n == 'edge':
                 if len(a.words) < 2:
@@ -351,6 +387,38 @@ def shape(b, color=(0, 0, 0), scale=1.0, key=None):
                         raise SketchError(f'no node "{w}" before this line')
                 lb = lab(a.strs[0], size, col) if a.strs else None
                 S.ops.append(('edge', a.words[0], a.words[1], lb, st))
+            elif n == 'grid':
+                if len(a.nums) < 6:
+                    raise SketchError('grid takes x0 y0 x1 y1 columns rows')
+                x0_, y0_, x1_, y1_ = a.nums[:4]
+                nx, ny = int(round(a.nums[4])), int(round(a.nums[5]))
+                if not (1 <= nx <= 80 and 1 <= ny <= 80):
+                    raise SketchError('grid: 1 to 80 columns and rows')
+                S.ops.append(('grid', x0_, y0_, x1_, y1_, nx, ny, st))
+            elif n == 'matrix':
+                if len(a.nums) < 4 or not a.strs:
+                    raise SketchError('matrix takes x0 y0 x1 y1 "row 1" "row 2" ... (entries apart by spaces or |)')
+                x0_, y0_, x1_, y1_ = a.nums[:4]
+                rows = [cells(r) for r in a.strs]
+                nx, ny = max(len(r) for r in rows), len(rows)
+                if not 'nogrid' in a.flags:
+                    S.ops.append(('grid', x0_, y0_, x1_, y1_, nx, ny, st))
+                dx, dy = (x1_ - x0_) / nx, (y1_ - y0_) / ny
+                for i, r in enumerate(rows):
+                    for j, v in enumerate(r):
+                        if v not in ('', '.'):
+                            S.ops.append(('text', x0_ + (j + 0.5) * dx, max(y0_, y1_) - (i + 0.5) * abs(dy),
+                                          lab(v, size, col), (0, 0), st))
+            elif n == 'arc':
+                if len(a.nums) < 5:
+                    raise SketchError('arc takes x y r from_degrees to_degrees')
+                x, y, r, d0, d1 = a.nums[:5]
+                S.ops.append(('arc', x, y, r, d0, d1, lab(a.strs[0], size, col) if a.strs else None, st))
+            elif n == 'brace':
+                if len(a.nums) < 4:
+                    raise SketchError('brace takes x0 y0 x1 y1 ["label"] [mirror]')
+                S.ops.append(('brace', tuple(a.nums[:2]), tuple(a.nums[2:4]),
+                              lab(a.strs[0], size, col) if a.strs else None, st))
             elif n == 'image':
                 if not a.words and not a.strs:
                     raise SketchError('image takes FILE [x0 y0 x1 y1]')
@@ -380,6 +448,31 @@ def shape(b, color=(0, 0, 0), scale=1.0, key=None):
         r = abs(y1 - y0) / abs(x1 - x0)
         S.aspect = r if 0.2 <= r <= 1.5 else 0.6
     return S
+
+
+def cells(row):
+    """the entries of one matrix row: apart by | when there is one, else by spaces ($...$ stays one entry)"""
+    if '|' in row.replace('\\|', ''):
+        return [v.strip() for v in re.split(r'(?<!\\)\|', row)]
+    return re.findall(r'\$[^$]*\$|\S+', row)
+
+
+HL_COLOURS = {'yellow': '#ffe45c', 'pink': '#ff9ccf', 'lightblue': '#9fd6ff', 'lightgreen': '#a8eaa0',
+              'lavender': '#cdb8ff', 'peach': '#ffc48a'}      # highlighter colours, for fill= and wash
+
+
+def colour(name):
+    """a colour by name (the sheet's palette, red, blue, ..., the highlighter colours) or #hex"""
+    n = name.strip().lower()
+    if n in HL_COLOURS:
+        return E.hex2rgb(HL_COLOURS[n])
+    if HEX.match(n) or n in ('black', '#000', '#000000'):
+        return E.color_by_name(n)
+    c = E.color_by_name(n)
+    if c == (0, 0, 0) or c == [0, 0, 0]:
+        raise SketchError(f'unknown colour "{name}" (red, blue, green, orange, purple, gray, brown, teal, ...; '
+                          f'for fills also {", ".join(HL_COLOURS)}; or #1f4fd1)')
+    return c
 
 
 def pairs(a, c, need):
@@ -419,7 +512,20 @@ def expr_range(c, S):
 
 
 def hatch_region(c, a, S):
-    """hatch EXPR [EXPR2] from A to B | hatch poly x y ... | hatch rect x0 y0 x1 y1 | hatch circle x y r"""
+    """hatch EXPR [EXPR2] from A to B | hatch poly x y ... | hatch rect x0 y0 x1 y1 | hatch circle x y r |
+    hatch ellipse x y rx ry; regions joined by `and` (only where both are) or `minus` (the first without the second)"""
+    parts, cur = [('base', [])], None
+    for t in c.toks:
+        if not t.q and t.s.lower() in ('and', 'minus', 'except'):
+            parts.append(('and' if t.s.lower() == 'and' else 'minus', []))
+        else:
+            parts[-1][1].append(t)
+    if len(parts) > 1:
+        out = []
+        for op, toks in parts:
+            sub = Cmd(c.name, toks, c.line, c.src)
+            out.append((op, hatch_region(sub, Args(sub), S)))
+        return ('combo', out)
     words = [x.s for x in c.toks if not x.q]
     if words and words[0] in ('poly', 'polygon'):
         return ('poly', pairs(a, c, 3))
@@ -428,6 +534,8 @@ def hatch_region(c, a, S):
         return ('poly', [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
     if words and words[0] == 'circle':
         return ('circle', a.nums[0], a.nums[1], a.nums[2])
+    if words and words[0] == 'ellipse':
+        return ('ellipse', a.nums[0], a.nums[1], a.nums[2], a.nums[3], float(a.kv.get('rot', 0)))
     ex = []
     for s in words:
         if s in ('from', 'to') or s.lower() in FLAGS or '=' in s:
@@ -589,17 +697,23 @@ class Builder:
         self.pen = pen
         self.lo = [math.inf, math.inf]
         self.hi = [-math.inf, -math.inf]
+        self.pending = []         # labels: placed last, clear of the lines (place_labels)
+        self.touch = []           # labels that could not be placed clear of a line
 
     def grow(self, x0, y0, x1, y1):
         self.lo = [min(self.lo[0], x0), min(self.lo[1], y0)]
         self.hi = [max(self.hi[0], x1), max(self.hi[1], y1)]
 
-    def stroke(self, P, col, width=None):
+    def stroke(self, P, col, width=None, soft=False):
+        """soft: shading, which labels may sit on"""
         P = np.asarray(P, float)
         if len(P) == 0:
             return
         w = self.pen if width is None else width
-        self.box.items.append(E.stroke_item([(float(x), float(y)) for x, y in P], thick=w, thin=w, color=col))
+        it = E.stroke_item([(float(x), float(y)) for x, y in P], thick=w, thin=w, color=col)
+        if soft:
+            it['soft'] = True
+        self.box.items.append(it)
         self.grow(P[:, 0].min() - w / 2, P[:, 1].min() - w / 2, P[:, 0].max() + w / 2, P[:, 1].max() + w / 2)
 
     def line(self, P, st, closed=False, bow=True, amp=1.0, ends=True):
@@ -642,16 +756,64 @@ class Builder:
                 off = np.interp(s, *E.slide(max(s[-1], 1e-3), 0.03, 2.0)) + 0.35 * self.pen
                 self.stroke(H + normals(H) * off[:, None], col)
 
-    def label(self, b, x, y, pos, gap=0.4):
-        """a written label beside (x, y): pos (dx, dy) in -1, 0, 1 like TikZ's anchors (above = (0, 1))"""
+    def label(self, b, x, y, pos, gap=0.4, framed=False):
+        """a written label beside (x, y): pos (dx, dy) in -1, 0, 1 like TikZ's anchors (above = (0, 1)).  Written
+        at the end (place_labels), where it may step a little further out to stay clear of the lines"""
         dx, dy = pos
         h, d = max(b.h, 0.9), max(b.d, 0.0)
         gx = gap * (0.8 if dy == 0 else 0.5)
         X = x - b.w / 2 if dx == 0 else (x + gx if dx > 0 else x - gx - b.w)
         Y = y - (h - d) / 2 if dy == 0 else (y + gap + d if dy > 0 else y - gap - h)
-        self.box.add(b, X, Y)
-        self.grow(X, Y - d, X + b.w, Y + h)
+        self.pending.append((b, X, Y, (dx, dy), framed))
         return X, Y
+
+    def place_labels(self, names=None):
+        """every label, beside its point as asked or, when that touches a line (or a label written before it),
+        moved out along its direction by up to 0.8 x-heights or slid a little along the line.  A centred label
+        (on a node, in a cell) never moves.  Labels still touching are listed in self.touch"""
+        segs = [densify(it['pts'], 0.1) for it in self.box.items if it['k'] == 's' and not it.get('soft')]
+        pts = np.vstack(segs) if segs else np.zeros((0, 2))
+        rects = []
+        pad = self.pen / 2 + 0.05
+
+        def hits(x0, y0, x1, y1):
+            n = 0
+            if len(pts):
+                n += int(((pts[:, 0] > x0 - pad) & (pts[:, 0] < x1 + pad) &
+                          (pts[:, 1] > y0 - pad) & (pts[:, 1] < y1 + pad)).sum())
+            for a0, b0, a1, b1 in rects:
+                if x0 < a1 + 0.08 and a0 < x1 + 0.08 and y0 < b1 + 0.08 and b0 < y1 + 0.08:
+                    n += 20
+            return n
+        for b, X, Y, (dx, dy), framed in self.pending:
+            ink = (0.05, -max(b.d, 0.0) * 0.9, b.w - 0.05, max(b.h, 0.9) * 0.92)
+
+            def at(ox, oy):
+                return hits(X + ox + ink[0], Y + oy + ink[1], X + ox + ink[2], Y + oy + ink[3])
+            best, n0 = (0.0, 0.0), (0 if framed else at(0.0, 0.0))     # a node's label: its frame is drawn round it
+            if n0 and (dx or dy):
+                L = math.hypot(dx, dy)
+                ux, uy = dx / L, dy / L
+                cands = []
+                for k, sft in enumerate((0.15, 0.3, 0.45, 0.6, 0.8)):
+                    cands.append((ux * sft, uy * sft))
+                    for side in (0.25, -0.25, 0.5, -0.5):
+                        cands.append((ux * sft - uy * side, uy * sft + ux * side))
+                scored = [(at(*c), math.hypot(*c), c) for c in cands]
+                n1, _, c1 = min(scored, key=lambda t: (t[0], t[1]))
+                if n1 < n0:
+                    best, n0 = c1, n1
+            X, Y = X + best[0], Y + best[1]
+            n_before = len(self.box.items)
+            self.box.add(b, X, Y)
+            for it in self.box.items[n_before:]:
+                if it.get('hl'):
+                    it['hl_y'] = Y                 # its highlighter stroke goes along this baseline
+            self.grow(X, Y - max(b.d, 0.0), X + b.w, Y + max(b.h, 0.9))
+            rects.append((X + ink[0], Y + ink[1], X + ink[2], Y + ink[3]))
+            if n0:
+                self.touch.append(names.get(id(b), '?') if names else '?')
+        self.pending = []
 
 
 def circle_pts(cx, cy, rx, ry, rot=0.0):
@@ -707,6 +869,8 @@ def _build(S, W):
         return ((x - x0) * sx, (y - y0) * sy)
     B = Builder(E.pen())
     erases = [op[1:] for op in S.ops if op[0] == 'erase']
+    frames = {nm: (kind, node_frame(b, kind, o['w'] * sx, o['h'] * sy))
+              for nm, (_, _, kind, b, o) in S.nodes.items()}
     for op in S.ops:
         k = op[0]
         if k == 'path':
@@ -763,7 +927,33 @@ def _build(S, W):
                     B.stroke(densify([(X - r, Y + r), (X + r, Y - r)], 0.05), st['col'])
         elif k == 'hatch':
             region, st = op[1], op[2]
-            hatch(B, region_poly(region, P, sx), st)
+            if 'wash' in st['flags']:
+                wash(B, region_polys(region, P, sx, sy), st['col'])
+            else:
+                hatch(B, region_polys(region, P, sx, sy), st)
+        elif k == 'grid':
+            gx0, gy0, gx1, gy1, nx, ny, st = op[1:]
+            for i in range(ny + 1):
+                yy = gy0 + (gy1 - gy0) * i / ny
+                B.line([P(gx0, yy), P(gx1, yy)], st, amp=0.6)
+            for j in range(nx + 1):
+                xx = gx0 + (gx1 - gx0) * j / nx
+                B.line([P(xx, gy0), P(xx, gy1)], st, amp=0.6)
+        elif k == 'arc':
+            cx, cy, r, d0, d1, lb, st = op[1:]
+            c = np.array(P(cx, cy))
+            R = r * sx
+            th = np.radians(np.linspace(d0, d1, max(6, int(abs(d1 - d0) / 360 * 2 * math.pi * R / 0.12))))
+            B.line(c + R * np.c_[np.cos(th), np.sin(th)], st, bow=False, amp=0.5)
+            if lb:
+                um = math.radians((d0 + d1) / 2)
+                u = (math.cos(um), math.sin(um))
+                m = c + (R + 0.05) * np.array(u)
+                B.label(lb, m[0], m[1], (int(np.sign(u[0])) if abs(u[0]) > 0.38 else 0,
+                                         int(np.sign(u[1])) if abs(u[1]) > 0.38 else 0), 0.15)
+        elif k == 'brace':
+            p0, p1, lb, st = op[1:]
+            brace(B, np.array(P(*p0)), np.array(P(*p1)), lb, st)
         elif k == 'text':
             x, y, b, pos, st = op[1:]
             X, Y = P(x, y)
@@ -786,13 +976,27 @@ def _build(S, W):
                         B.label(b, X - 0.2, Y, (-1, 0), 0.22)
         elif k == 'node':
             name, st = op[1], op[2]
-            nx, ny, kind, b = S.nodes[name]
+            nx, ny, kind, b, o = S.nodes[name]
             X, Y = P(nx, ny)
             if b:
-                B.label(b, X, Y, (0, 0))
-            fr = node_frame(b, kind)
+                B.label(b, X, Y, (0, 0), framed=True)
+            fr = frames[name][1]
+            if o['fill'] is not None:
+                wash(B, [('base', frame_poly(X, Y, kind, fr, 0.97))], o['fill'])
+            if o['shaded']:
+                hatch(B, [('base', frame_poly(X, Y, kind, fr, 0.9))], dict(st, flags=(
+                    st['flags'] & {'light', 'medium', 'dark'}) or {'light'}))
             if kind == 'circle':
                 draw_loop(B, circle_pts(X, Y, fr[0], fr[0]), dict(st, flags=set()))
+            elif kind == 'ellipse':
+                draw_loop(B, circle_pts(X, Y, fr[0], fr[1]), dict(st, flags=set()))
+            elif kind == 'diamond':
+                hw, hh = fr
+                Q = np.array([(X + hw, Y), (X, Y + hh), (X - hw, Y), (X, Y - hh)])
+                for i in range(4):
+                    seg = np.vstack([Q[i], Q[(i + 1) % 4]])
+                    B.line(overshoot(seg, 0.03 + E.rn(0.03), 0.03 + E.rn(0.03)), dict(st, flags=set()),
+                           amp=0.5, ends=False)
             elif kind in ('box', 'round'):
                 hw, hh = fr
                 Q = np.array([(X - hw, Y - hh), (X + hw, Y - hh), (X + hw, Y + hh), (X - hw, Y + hh)])
@@ -804,16 +1008,17 @@ def _build(S, W):
                         B.line(overshoot(seg, 0.03 + E.rn(0.03), 0.03 + E.rn(0.03)), dict(st, flags=set()),
                                amp=0.5, ends=False)
         elif k == 'edge':
-            edge(B, S, op[1], op[2], op[3], op[4], P)
+            edge(B, S, op[1], op[2], op[3], op[4], P, frames)
         elif k == 'image':
             tr, rect, st = op[1:]
             draw_traced(B, tr, rect or (x0, y0, x1, y1), P, sx, sy, st, erases)
+    B.place_labels(S.names)
     if not B.box.items:
         B.grow(0, 0, W, Hh)
     lo, hi = B.lo, B.hi
     out = E.Box(hi[0] - lo[0], hi[1] - lo[1], 0.0)
     out.add(B.box, -lo[0], -lo[1])
-    return out, {'W': W, 'H': Hh, 'ox': -lo[0], 'oy': -lo[1], 'view': S.view}
+    return out, {'W': W, 'H': Hh, 'ox': -lo[0], 'oy': -lo[1], 'view': S.view, 'touch': B.touch}
 
 
 def curves(B, xs, ys, P, view, st):
@@ -852,14 +1057,35 @@ def round_rect(X, Y, hw, hh):
     return slide_path(Q, 0.4, False)
 
 
-def node_frame(b, kind):
-    w = b.w if b else 0.6
+def ink_width(b):
+    """a label's width as written: twice the farthest its ink reaches from the middle of its box (a slanted y or
+    f reaches out of the box)"""
+    xs = []
+    for it in b.items:
+        if it['k'] == 'g':
+            xs += [E.ink_left(it), E.ink_right(it)]
+        elif it.get('pts'):
+            xs += [p[0] for p in it['pts']]
+    if not xs:
+        return b.w
+    c = b.w / 2
+    return max(b.w, 2 * max(c - min(xs), max(xs) - c))
+
+
+def node_frame(b, kind, minw=0.0, minh=0.0):
+    """a node's frame around its label, in x-heights: (radius, 0) for a circle, else half sizes; minw/minh: the
+    frame's least width and height (w= h= in the description)"""
+    w = ink_width(b) if b else 0.6
     h = (max(b.h, 1.0) + max(b.d, 0.0)) if b else 0.6
     if kind == 'circle':
-        return (max(w, h) / 2 + 0.3, 0)
+        return (max(w / 2 + 0.55, math.hypot(w / 2, h / 2) + 0.2, h / 2 + 0.45, minw / 2, minh / 2), 0)
+    if kind == 'ellipse':                      # the label's corners inside
+        return (max(0.7071 * w + 0.35, minw / 2), max(0.7071 * h + 0.3, minh / 2))
+    if kind == 'diamond':
+        return (max(w + 0.5, minw / 2), max(h + 0.4, minh / 2))
     if kind in ('box', 'round'):
-        return (w / 2 + 0.35, h / 2 + 0.25)
-    return (w / 2 + 0.1, h / 2 + 0.05)
+        return (max(w / 2 + (0.6 if kind == 'round' else 0.5), minw / 2), max(h / 2 + 0.35, minh / 2))
+    return (max(w / 2 + 0.1, minw / 2), max(h / 2 + 0.05, minh / 2))
 
 
 def frame_dist(fr, kind, u):
@@ -867,27 +1093,68 @@ def frame_dist(fr, kind, u):
     if kind == 'circle':
         return fr[0]
     hw, hh = fr
+    if kind == 'ellipse':
+        return 1.0 / math.sqrt((u[0] / hw) ** 2 + (u[1] / hh) ** 2 + 1e-12)
+    if kind == 'diamond':
+        return 1.0 / (abs(u[0]) / hw + abs(u[1]) / hh + 1e-12)
     return min(hw / (abs(u[0]) + 1e-9), hh / (abs(u[1]) + 1e-9))
 
 
-def edge(B, S, a, b, lb, st, P):
-    ax, ay, ak, alb = S.nodes[a]
-    bx, by, bk, blb = S.nodes[b]
+def frame_poly(X, Y, kind, fr, k=1.0):
+    """a node's frame as a polygon (for shading inside it), scaled by k about the centre"""
+    t = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+    if kind == 'circle':
+        return np.c_[X + k * fr[0] * np.cos(t), Y + k * fr[0] * np.sin(t)]
+    hw, hh = k * fr[0], k * fr[1]
+    if kind == 'ellipse':
+        return np.c_[X + hw * np.cos(t), Y + hh * np.sin(t)]
+    if kind == 'diamond':
+        return np.array([(X + hw, Y), (X, Y + hh), (X - hw, Y), (X, Y - hh)], float)
+    return np.array([(X - hw, Y - hh), (X + hw, Y - hh), (X + hw, Y + hh), (X - hw, Y + hh)], float)
+
+
+def brace(B, p0, p1, lb, st):
+    """a curly brace from p0 to p1 in one stroke, its tip to the left of the way from p0 to p1 (`mirror`: right),
+    the label beyond the tip"""
+    d = p1 - p0
+    L = float(np.hypot(*d))
+    if L < 0.3:
+        return
+    u = d / L
+    n = np.array([-u[1], u[0]]) * (-1 if 'mirror' in st['flags'] else 1)
+    a = min(0.32, L / 7)
+    q = min(2.2 * a, L / 4)
+    s = np.linspace(0, L, max(24, int(L / 0.08)))
+    m = np.minimum(s, L - s)                 # distance from the nearer end
+    hgt = np.where(m < q, a * np.sin(np.pi / 2 * np.clip(m / q, 0, 1)), a)
+    near = m > L / 2 - q
+    tt = np.clip((m - (L / 2 - q)) / q, 0, 1)
+    hgt = np.where(near, a + a * (1 - np.cos(np.pi / 2 * tt)), hgt)
+    Q = p0 + s[:, None] * u + hgt[:, None] * n
+    B.line(Q, dict(st, flags=st['flags'] - {'->', '<-', '<->'}), bow=False, amp=0.35)
+    if lb:
+        tip = p0 + u * L / 2 + n * 2 * a
+        B.label(lb, tip[0], tip[1], (int(np.sign(n[0])) if abs(n[0]) > 0.38 else 0,
+                                     int(np.sign(n[1])) if abs(n[1]) > 0.38 else 0), 0.15)
+
+
+def edge(B, S, a, b, lb, st, P, frames):
+    """a line from node a to node b (no arrowhead unless -> <- <->), stopping at their frames"""
+    ax, ay = S.nodes[a][:2]
+    bx, by = S.nodes[b][:2]
     A, Bp = np.array(P(ax, ay)), np.array(P(bx, by))
-    fa, fb = node_frame(alb, ak), node_frame(blb, bk)
+    (ak, fa), (bk, fb) = frames[a], frames[b]
     fl = set(st['flags'])
-    if not fl & {'->', '<-', '<->', '--'}:
-        fl.add('->')
     fl.discard('--')
     kv = st['kv']
     if a == b:                                       # a loop on the node
         ang = math.radians(float(kv.get('loop', 90)))
         r = frame_dist(fa, ak, (math.cos(ang), math.sin(ang)))
-        u1 = np.array([math.cos(ang - 0.5), math.sin(ang - 0.5)])
-        u2 = np.array([math.cos(ang + 0.5), math.sin(ang + 0.5)])
-        p0 = A + u2 * (r + 0.08)
-        p3 = A + u1 * (r + 0.08)
-        L = max(1.2, 1.3 * r)
+        u1 = np.array([math.cos(ang - 0.55), math.sin(ang - 0.55)])
+        u2 = np.array([math.cos(ang + 0.55), math.sin(ang + 0.55)])
+        p0 = A + u2 * (frame_dist(fa, ak, u2) + 0.1)
+        p3 = A + u1 * (frame_dist(fa, ak, u1) + 0.1)
+        L = max(1.6, 1.6 * r)
         p1 = p0 + np.array([math.cos(ang + 0.45), math.sin(ang + 0.45)]) * L
         p2 = p3 + np.array([math.cos(ang - 0.45), math.sin(ang - 0.45)]) * L
         t = np.linspace(0, 1, 30)[:, None]
@@ -922,19 +1189,33 @@ def edge(B, S, a, b, lb, st, P):
         pos = st['kv'].get('pos')
         p = POS[pos.lower()] if pos and pos.lower() in POS else \
             (int(np.sign(side[0])) if abs(side[0]) > 0.38 else 0, int(np.sign(side[1])) if abs(side[1]) > 0.38 else 0)
-        B.label(lb, mid[0], mid[1], p, 0.18)
+        B.label(lb, mid[0], mid[1], p, 0.3)
 
 
 # --------------------------------------------------------------------------- hatching
-def region_poly(region, P, sx):
+def region_polys(region, P, sx, sy):
+    """a hatch region as [(op, polygon in x-heights)]: op 'base', then 'and' / 'minus'"""
+    if region[0] == 'combo':
+        return [(op, region_poly(r, P, sx, sy)) for op, r in region[1]]
+    return [('base', region_poly(region, P, sx, sy))]
+
+
+def region_poly(region, P, sx, sy=None):
     k = region[0]
     if k == 'poly':
         return np.array([P(*p) for p in region[1]], float)
     if k == 'circle':
         cx, cy = P(region[1], region[2])
         r = region[3] * sx
-        t = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+        t = np.linspace(0, 2 * math.pi, 72, endpoint=False)
         return np.c_[cx + r * np.cos(t), cy + r * np.sin(t)]
+    if k == 'ellipse':
+        cx, cy = P(region[1], region[2])
+        rx, ry = region[3] * sx, region[4] * (sy if sy else sx)
+        t = np.linspace(0, 2 * math.pi, 72, endpoint=False)
+        c_, s_ = math.cos(math.radians(region[5])), math.sin(math.radians(region[5]))
+        x, y = rx * np.cos(t), ry * np.sin(t)
+        return np.c_[cx + c_ * x - s_ * y, cy + s_ * x + c_ * y]
     _, top, bot, lo, hi = region
     ft = fn(top)
     fb = fn(bot) if bot else None
@@ -964,32 +1245,120 @@ HATCH = {'light': (1.6, False), 'medium': (1.0, False), 'dark': (1.0, True)}    
 HATCH_PEN = 0.8      # shading is drawn with a lighter hand
 
 
-def hatch(B, poly, st, mask=None):
+def spans(polys, c, ang):
+    """where the hatch line {p . n = c} runs inside the region: [(from, to)] along it, polys [(op, polygon)]
+    with op 'base', 'and' (inside this one too) or 'minus' (not inside this one)"""
+    cur, u, n = None, None, None
+    for op, poly in polys:
+        ts, u, n = poly_cuts(poly, c, ang)
+        iv = list(zip(ts[0::2], ts[1::2]))
+        if op == 'base' or cur is None:
+            cur = iv
+        elif op == 'and':
+            cur = [(max(a, b), min(a2, b2)) for a, a2 in cur for b, b2 in iv if max(a, b) < min(a2, b2)]
+        else:
+            out = []
+            for a, a2 in cur:
+                pieces = [(a, a2)]
+                for b, b2 in iv:
+                    nxt = []
+                    for x, y in pieces:
+                        if b2 <= x or b >= y:
+                            nxt.append((x, y))
+                            continue
+                        if b > x:
+                            nxt.append((x, b))
+                        if b2 < y:
+                            nxt.append((b2, y))
+                    pieces = nxt
+                out += pieces
+            cur = out
+    return cur or [], u, n
+
+
+def hatch(B, polys, st, mask=None):
     """shading as quick parallel strokes (crossed when dark), each one stopping a little short of the edge or
-    running a little past it"""
-    if len(poly) < 3:
+    running a little past it.  polys: [(op, polygon)] (region_polys) or one polygon; a small region gets closer
+    strokes"""
+    if isinstance(polys, np.ndarray):
+        polys = [('base', polys)]
+    polys = [(op, p) for op, p in polys if len(p) >= 3]
+    if not polys or polys[0][0] != 'base':
         return
     fl = st['flags']
     level = 'dark' if 'dark' in fl or 'cross' in fl else 'light' if 'light' in fl else 'medium'
     sp, cross = HATCH[level]
     if 'spacing' in st['kv']:
         sp = float(st['kv']['spacing'])
+    else:
+        allp = np.vstack([p for op, p in polys if op != 'minus'])
+        ext = max(np.ptp(allp[:, 0]), np.ptp(allp[:, 1]))
+        sp *= min(1.0, max(0.3, ext / 5.0))            # a small shape: closer strokes, the levels kept apart
     base = math.radians(float(st['kv'].get('angle', 45)))
+    poly = polys[0][1]
     for ang0 in ([base, base - math.pi / 2] if cross else [base]):
         ang = ang0 + math.radians(E.rn(1.5))
         nrm = np.array([-math.sin(ang), math.cos(ang)])
         pr = poly @ nrm
         c = pr.min() + sp * (0.5 + 0.3 * float(E.RNG.uniform(-1, 1)))
         while c < pr.max():
-            ts, u, n = poly_cuts(poly, c + E.rn(0.05 * sp), ang + math.radians(E.rn(1.2)))
-            for a, b in zip(ts[0::2], ts[1::2]):
+            iv, u, n = spans(polys, c + E.rn(0.05 * sp), ang + math.radians(E.rn(1.2)))
+            for a, b in iv:
                 a2, b2 = a + abs(E.rn(0.08)) + 0.1, b - abs(E.rn(0.08)) - 0.1
                 if b2 - a2 < 0.15:
                     continue
                 cc = c * n
                 seg = densify([cc + u * a2, cc + u * b2], 0.3)
-                B.stroke(slide_path(seg, 0.25, True), st['col'], HATCH_PEN * B.pen)
+                B.stroke(slide_path(seg, 0.25, True), st['col'], HATCH_PEN * B.pen, soft=True)
             c += sp * (1 + E.rn(0.08))
+
+
+WASH_W = 0.9        # a highlighter's width, in x-heights
+
+
+def wash(B, polys, col):
+    """colouring in with a highlighter (fill=COLOR on a node, `hatch ... wash`): strokes back and forth across the
+    shape a highlighter's width apart, stopping a little inside its edge; the colour lightened like a highlighter's"""
+    polys = [(op, p) for op, p in polys if len(p) >= 3]
+    if not polys or polys[0][0] != 'base':
+        return
+    c3 = np.array(col if col is not None else (0, 0, 0), float)
+    lum = float(c3 @ [0.299, 0.587, 0.114])
+    light = tuple(int(v) for v in np.round(c3 + (255 - c3) * (0.4 if lum < 170 else 0.0)))
+    allp = np.vstack([p for op, p in polys if op != 'minus'])
+    w = min(WASH_W, max(0.35, 0.45 * min(np.ptp(allp[:, 0]), np.ptp(allp[:, 1]))))
+    ang = math.radians(10 + E.rn(4))
+    nrm = np.array([-math.sin(ang), math.cos(ang)])
+    pr = polys[0][1] @ nrm
+    c = pr.min() + 0.42 * w
+    runs, cur, k = [], [], 0
+    while c <= pr.max() - 0.3 * w:
+        iv, u, n = spans(polys, c + E.rn(0.04 * w), ang)
+        iv = [(a + 0.32 * w, b - 0.32 * w) for a, b in iv if b - a > 0.7 * w]
+        if len(iv) == 1:
+            a, b = iv[0]
+            seg = [c * n + u * a, c * n + u * b]
+            cur += seg if k % 2 == 0 else seg[::-1]
+            k += 1
+        else:
+            if cur:
+                runs.append(cur)
+            cur, k = [], 0
+            for a, b in iv:
+                runs.append([c * n + u * a, c * n + u * b])
+        c += 0.78 * w * (1 + E.rn(0.05))
+    if cur:
+        runs.append(cur)
+    if not runs and len(allp):
+        m = allp.mean(0)
+        runs = [[m - [0.01, 0], m + [0.01, 0]]]
+    for r in runs:
+        P = np.array(r, float)
+        it = E.stroke_item([(float(x), float(y)) for x, y in P], thick=w, thin=w, color=light)
+        it['wash'] = True
+        it['soft'] = True
+        B.box.items.append(it)
+        B.grow(P[:, 0].min() - w / 2, P[:, 1].min() - w / 2, P[:, 0].max() + w / 2, P[:, 1].max() + w / 2)
 
 
 # --------------------------------------------------------------------------- tracing a picture
@@ -1212,6 +1581,36 @@ def paper_tone(lum):
     return np.minimum(surf, 255.0).astype(np.float32)
 
 
+def paper_mask(lum):
+    """in a photo of a page (a notebook on a desk, a whiteboard in a room): the page, a little inside its edges, so
+    the desk, the spiral, shadows and the page's own edge are not taken for lines.  None for a scan or a picture
+    that is all page"""
+    h, w = lum.shape
+    f = 200.0 / max(h, w)
+    sm = cv2.resize(lum, (max(8, int(w * f)), max(8, int(h * f))), interpolation=cv2.INTER_AREA)
+    sm = cv2.morphologyEx(sm, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))  # no lines
+    u8 = np.clip(sm, 0, 255).astype(np.uint8)
+    t, _ = cv2.threshold(u8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    m = u8 > t
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=4)
+    if n < 2:
+        return None
+    j = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    pm = lab == j
+    frac = float(pm.mean())
+    if frac > 0.99 or frac < 0.2 or float(np.median(u8[pm])) - float(np.median(u8[~pm])) < 45:
+        return None
+    reach = np.zeros((pm.shape[0] + 2, pm.shape[1] + 2), np.uint8)       # holes in the page (big drawings) are page
+    out = (~pm).astype(np.uint8)
+    for y, x in ((0, 0), (0, pm.shape[1] - 1), (pm.shape[0] - 1, 0), (pm.shape[0] - 1, pm.shape[1] - 1)):
+        if out[y, x]:
+            cv2.floodFill(out, reach, (x, y), 2)
+    pm = pm | (out == 1)
+    k = max(3, int(round(0.025 * max(pm.shape)))) | 1
+    pm = cv2.erode(pm.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).astype(bool)
+    return cv2.resize(pm.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST).astype(bool)
+
+
 def _rows(cand, vertical):
     """letter-sized pieces grouped into rows (columns for vertical lettering): side by side, overlapping across"""
     def k(r):          # (along0, across0, along1, across1)
@@ -1335,11 +1734,15 @@ def trace(name, crop=None, trim=True, max_side=1400, notext=False):
         h, w = a.shape[:2]
     lum = a @ np.array([0.299, 0.587, 0.114], np.float32)
     sat = a.max(2) - a.min(2)
+    page = paper_mask(lum)                    # a photo: only what is on the page
+    if page is not None:
+        lum = np.where(page, lum, float(np.percentile(lum[page], 90))).astype(np.float32)
+        sat = np.where(page, sat, 0).astype(np.float32)
     paper = paper_tone(lum)
     ks = int(max(15, round(0.025 * max(h, w)))) | 1
     bg = cv2.morphologyEx(lum, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks)))
     dark = np.clip(bg - lum, 0, 255)
-    line = dark > 70
+    line = dark > float(np.clip(0.55 * np.percentile(dark, 99.5), 45, 70))    # faint pencil in a dim photo too
     n, lab, stats, _ = cv2.connectedComponentsWithStats(line.astype(np.uint8), connectivity=8)
     small = np.zeros(n, bool)
     small[1:] = stats[1:, cv2.CC_STAT_AREA] < 5
@@ -1388,9 +1791,15 @@ def trace(name, crop=None, trim=True, max_side=1400, notext=False):
         if fst[j, cv2.CC_STAT_AREA] < 0.003 * h * w:
             continue
         m = fl == j
+        x_, y_, w_, h_ = fst[j, :4]
+        sub = np.pad(m[y_:y_ + h_, x_:x_ + w_], 1).astype(np.uint8)
+        if cv2.distanceTransform(sub, cv2.DIST_L2, 3).max() < max(4.0, 0.006 * max(h, w)):
+            continue                      # thin: a faint line, not a shaded area
         edge = m & ~cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
         free = edge & ~cv2.dilate(near_line.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
         tone = float(np.median(paper[m] - lum[m]))
+        if page is not None and (m & ~cv2.erode(page.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)).any():
+            continue                      # in a photo, from the page's edge: a shadow on the page
         if free.sum() > 0.3 * edge.sum() and float(np.median(grad[free])) < max(1.5, 0.08 * tone):
             continue                      # no edge of its own: a soft gradient or glow, not a shaded shape
         if np.median(sat[m]) > 40:
@@ -1570,7 +1979,7 @@ def hatch_mask(B, fi, tr, to_data, P, px_xh, st, erases, f):
                 Q = np.vstack([Q[0] + v * (abs(E.rn(0.08)) + 0.08), Q[1] - v * (abs(E.rn(0.08)) + 0.08)])
                 if erases and inside(np.array([[x, y] for x, y in d]), erases).any():
                     continue
-                B.stroke(f(slide_path(densify(Q, 0.3), 0.25, True)), st['col'], HATCH_PEN * B.pen)
+                B.stroke(f(slide_path(densify(Q, 0.3), 0.25, True)), st['col'], HATCH_PEN * B.pen, soft=True)
             c += spx * (1 + E.rn(0.08))
 
 
@@ -1618,6 +2027,9 @@ def preview(b, xh_mm, colw, out, dpi=300):
     probs = sorted(E.WARN['sketch'])
     if E.WARN['missing']:
         probs.append('no glyph for ' + ''.join(sorted(E.WARN['missing'])) + ' (labels: add them to the template)')
+    for t in sorted(set(info.get('touch', []))):
+        probs.append(f'label "{t}" touches a line or another label: move it (text x y), give it room (a bigger '
+                     f'cell or node w=), or set its side (above, below-left, ...)')
     return probs
 
 
