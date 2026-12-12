@@ -230,6 +230,7 @@ python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/tes
 python3 tests/test_align.py                         # 约 30 秒
 python3 tests/test_pen.py                           # 约 5 秒
 python3 tests/test_sketch.py                        # 约 25 秒
+python3 tests/test_import.py                        # 约 20 秒
 ```
 
 测试用字体字形模拟一位书写者并预设书写习惯，检查整个流程能把这些习惯测回来。欢迎提 Issue 和 PR；

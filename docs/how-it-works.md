@@ -161,3 +161,4 @@ measures those habits back and renders without problems:
 | `tests/test_align.py` | boxes written off the guide lines: every variant aligned with its kind, manual corrections, undo | ~30 s |
 | `tests/test_pen.py` | one pen width at every size; `**bold**` as a highlighter stroke behind normal writing | ~5 s |
 | `tests/test_sketch.py` | `.sketch` figures in the writer's pen, mistakes reported by line, tracing a picture (glow, vignette, lettering), TikZ import | ~25 s |
+| `tests/test_import.py` | a real-world `.tex` to markup (macros, headings, page setup), unknown commands reported, superscript placement, a template page read again | ~20 s |
