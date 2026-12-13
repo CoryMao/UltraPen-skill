@@ -302,6 +302,7 @@ def place_record(it, got, p, c, ox, oy, PXMM, colw_mm, xh_mm):
         rec['tilt'], rec['drift'] = got['bend']
     if it.kind in ('line', 'display'):
         if 'info' not in got:
+            import hwcs_review
             src, gen, depth, marks = item_risk(it)
             info = {'parts': item_parts(it), 'text': item_text(it)[:120], 'src': src, 'depth': depth}
             if gen:
@@ -311,6 +312,7 @@ def place_record(it, got, p, c, ox, oy, PXMM, colw_mm, xh_mm):
                     info['standin'] = si               # ... and the writer has none of their own
             if marks:
                 info['marks'] = marks
+            info.update(hwcs_review.line_metrics(it))
             got['info'] = info
         rec.update(got['info'])
     return rec
@@ -481,6 +483,8 @@ def setup(args_cfg, library, figures, content_path, calibrated=True, edits=None,
     """load config, library and blocks; edits: an edits document (hwcs_edit.load_edits) whose 'hand' ops apply;
     lib: the library already loaded (E.Lib of library)"""
     cfg = load_cfg(args_cfg)
+    import hwcs_press
+    hwcs_press.settings(cfg, edits)
     E.set_style(cfg)
     E.set_library(lib if lib is not None else E.Lib(library), calibrated=calibrated)   # + LIB/style.json habits
     neat = min(1.0, max(0.0, float(cfg.get('neat') or 0.0)))
@@ -559,8 +563,11 @@ def make(sh, out_dir, dpi, xh=None, png_level=3, pdf=True, log=print, shape_cach
     t1 = time.time()
     from concurrent.futures import ThreadPoolExecutor
     pool = ThreadPoolExecutor(2)          # PNG encoding releases the GIL: save a page while drawing the next
+    import hwcs_review
+    edges = []
     paths, saving, later = [], [], []
     for p, img in enumerate(draw_pages(cols, geo, cfg, xh, dpi, placed, item_cache, check)):
+        edges.append(hwcs_review.margins(img, dpi))
         path = os.path.join(out_dir, f'page{p + 1}.png')
         save = (lambda im, pa: lambda: Image.fromarray(im).save(pa, dpi=(dpi, dpi), compress_level=png_level))(img, path)
         if defer is None:
@@ -590,6 +597,8 @@ def make(sh, out_dir, dpi, xh=None, png_level=3, pdf=True, log=print, shape_cach
               'items': placed, 'elements': HE.elements(blocks, sh.ids, placed)}
     if dpi == CHECK_DPI:
         report['collisions'] = check            # qa.py check reads these instead of drawing every line again
+
+    report['review'] = hwcs_review.review(report, edges, cfg)
 
     def write():
         for f in [pool.submit(fn) for fn in later]:

@@ -157,6 +157,8 @@ def sheet_data(work, live=False, token=None, rep=None, sh=None, images=None, thu
         chars.update(it.get('text', ''))
     chars.discard(' ')
     cfg = sh.cfg
+    import hwcs_review
+    ranks = hwcs_review.rank_glyphs(rep['library'], chars)
     ep = os.path.join(work, 'edits.json')
     rev = hashlib.sha256(content.encode('utf-8') + (open(ep, 'rb').read() if os.path.exists(ep) else b'')).hexdigest()
     return {
@@ -175,6 +177,12 @@ def sheet_data(work, live=False, token=None, rep=None, sh=None, images=None, thu
                    'gray': '#555555'},
         'live': bool(live), 'token': token or '', 'orphans': rep.get('orphans') or [],
         'problems': live_problems(rep),
+        'history': sorted([int(f.name) for f in os.scandir(os.path.join(work, 'history'))
+                           if f.name.isdigit() and f.is_dir(follow_symlinks=False)], reverse=True)
+                   if live and os.path.isdir(os.path.join(work, 'history')) else [],
+        'legibility': cfg.get('legibility',False), 'limit_scale': E.HAND['limit_scale'],
+        'review': rep.get('review', {}), 'ranks': ranks, 'paper': cfg['paper'],
+        'workspace': hashlib.sha256(os.path.realpath(work).encode()).hexdigest()[:16],
     }
 
 
@@ -333,7 +341,36 @@ class Live:
             self.log(f'applied and re-rendered in {dt:.2f}s')
             return True, buf.getvalue(), self.data
 
-    def preview(self, hand, bid=None, width=24.0, xh_px=28):
+    def restore(self, n):
+        import hwcs
+        import shutil
+        import hwcs_edit as HE
+        with self.lock:
+            if type(n) is not int or n not in self.data['history']:
+                raise ValueError('Unknown snapshot')
+            if self.writer:
+                self.writer.join()
+            files = hwcs.edit_files(self.st)
+            folder = self.st.W('history', str(n))
+            HE.snapshot(self.work, files)
+            try:
+                for path in files:
+                    src = os.path.join(folder, os.path.basename(path))
+                    if os.path.isfile(src) and not os.path.islink(src):
+                        shutil.copy2(src, path)
+                    elif os.path.isfile(src+'.absent'):
+                        if os.path.exists(path):
+                            os.remove(path)
+                    else:
+                        raise ValueError('Incomplete snapshot')
+                self.render()
+                return self.data
+            except (Exception, SystemExit):
+                HE.undo(self.work, files)
+                self.render()
+                raise
+
+    def preview(self, hand, bid=None, width=24.0, xh_px=28, text=None):
         """one element (bid, else a paragraph or, for math habits, a formula) written now and with the habits
         changed to hand: [(label, data URL)], drawn small and fast; nothing is kept"""
         import numpy as np
@@ -358,13 +395,21 @@ class Live:
             if pick is None:
                 pick = next((p for p in pairs if p[0][0] == 'para' and len(str(p[0][1])) >= 80), pairs[0])
             b, i = pick
+            if text is not None:
+                if not isinstance(text, str) or len(text)>4096 or b[0]!='display' or bid!=i:
+                    raise ValueError('Select a display equation (4096 characters max)')
+                candidate = E.parse_blocks(text)
+                if len(candidate)!=1 or candidate[0][0]!='display':
+                    raise ValueError('Expected one display block')
+                width = min(110, sh.geo.cols(self.rep['xh_mm'])[0])
             saved = dict(E.HAND)
             out = []
             try:
                 for label, extra in (('now', {}), ('new', hand)):
                     E.HAND.update({k: (v if isinstance(E.DEFAULT_HAND[k], str) else float(v)) for k, v in extra.items()
                                    if k in E.DEFAULT_HAND})
-                    shapes = E.shape_blocks([b], sh.cfg['seed'], [i], sh.look)
+                    block = candidate[0] if label == 'new' and text is not None else b
+                    shapes = E.shape_blocks([block], sh.cfg['seed'], [i], sh.look)
                     items = [it for it in E.items_from_shapes(shapes, width) if it.kind != 'gap'][:4]
                     h = sum(E.item_height(it) for it in items) + 0.6
                     cv = E.Canvas(int((width + 1.0) * xh_px), int(h * xh_px), xh_px)
@@ -438,6 +483,18 @@ def serve(work, port=8765, open_browser=False):
                 return
             n = int(self.headers.get('Content-Length') or 0)
             body = self.rfile.read(n).decode('utf-8') if n else '{}'
+            if self.path in ('/api/balance','/api/restore'):
+                import hwcs_press
+                try:
+                    if self.path == '/api/restore':
+                        res = dict(ok=True, data=live.restore(json.loads(body)['n']))
+                    else:
+                        with live.lock:
+                            res = dict(ok=True, ops=hwcs_press.balance(live.sh, live.rep['xh_mm']))
+                except (Exception, SystemExit) as exc:
+                    res = dict(ok=False, log=str(exc))
+                self.send(200, json.dumps(res).encode('utf-8'))
+                return
             if self.path == '/api/apply':
                 ok, log, data = live.edit(import_=body)
             elif self.path == '/api/undo':
@@ -445,7 +502,7 @@ def serve(work, port=8765, open_browser=False):
             elif self.path == '/api/preview':
                 try:
                     q = json.loads(body)
-                    res = {'ok': True, 'images': live.preview(dict(q.get('set') or {}), q.get('id'))}
+                    res = {'ok': True, 'images': live.preview(dict(q.get('set') or {}), q.get('id'), text=q.get('text'))}
                 except (ValueError, KeyError, TypeError) as e:
                     res = {'ok': False, 'log': str(e)}
                 self.send(200, json.dumps(res).encode('utf-8'))

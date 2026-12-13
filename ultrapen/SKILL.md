@@ -247,6 +247,37 @@ chat, use the offline page. The page shows pictures of their glyphs: it is as pe
 When the user asks what a control or a habit means ("what is word_dy?"), answer from
 [references/habits.md](references/habits.md) and send its example picture.
 
+### Optional formula review and print proof
+
+- Start `hwcs.py --work DIR editor --serve` after a preview. Use **STEM** for taller nested fractions,
+  ascenders and paired parentheses/brackets, extra punctuation spacing and independently adjustable integral
+  limits. Use `\pd{u}{x}` for a full first partial. In a display, double-click to edit the markup, keeping
+  the `$$` prefix on each line. The preview shows up to four lines. Check every proposed comma derivative
+  before saving. Commas can also separate coordinates.
+- Select a block and drag the lower-right handle to resize. Drag a block onto the top or bottom half of
+  another to reorder. Shift-drag selects a rectangle. Apply pending changes before **Balance columns**.
+  It stages modest size increases, giving priority to displays, and can narrow large figures in full
+  columns. It declines split blocks and checks that the block order and column assignments still match.
+  Inspect the result after applying. Use Undo or restore a numbered snapshot if necessary.
+- Letter and A4 stage a new paper size, safety margin and refit. Equivalent presentation operations are
+  `{"op":"paper","format":"Letter","margin":9}` and `{"op":"legibility","enabled":true}`.
+  Unlock any old size when importing these manually. Guides and grayscale only affect the preview.
+  Pending operations and block text drafts use browser local storage, scoped to the same origin, work folder
+  and revision. On a shared machine clear drafts and site data. Applied edits and history live in the work folder.
+- **Review** links to suspect blocks. The render report includes ink margins, unplaced blocks, radical
+  and script checks. Defaults in config are `safe_mm` 8, `min_ink_mm` 0.65 and `max_script_ratio` 0.80.
+  These are visual heuristics. They cannot establish mathematical correctness or detect a missing source
+  paragraph that was never transcribed. Check the original and inspect the marked spots.
+- Compare the suggested glyph variants before accepting global replacements. For targeted practice run
+  `hwcs.py --work DIR supplement --confusable --copies 4 --threshold 0.90` and ingest the filled pages
+  into the same library. Similarity is a shape score, not a probability.
+- Run `hwcs.py --work DIR proof --dpi 300 --mono --contrast 1.15 --stroke 0.025 --safe 9 --flip short`.
+  This writes a separate `proof/300/proof.pdf` and `proof.json` with page margins measured after processing,
+  review findings, nominal x-height and a duplex recommendation for side-to-side reading. Use 300 or 600 dpi,
+  contrast 1–2, stroke increase 0–0.15 mm, short or long edge. Collision checks use the original geometry at
+  200 dpi. Inspect fine characters again after enhancing strokes. Test one physical sheet at actual size
+  on matching paper before a full run. Printer margins vary.
+
 ## 9. Deliver
 
 - Send `hwcs/out/page1.png`, `page2.png` and `sheet.pdf` (600 dpi, lossless, on their paper). Print

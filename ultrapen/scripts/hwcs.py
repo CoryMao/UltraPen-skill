@@ -255,9 +255,22 @@ def cmd_supplement(a, st):
     while os.path.exists(st.W(f'supplement{k}')):
         k += 1
     out_dir = st.W(f'supplement{k}')
+    if getattr(a, 'confusable', False):
+        import hwcs_review
+        rep = last_report(st)
+        used = set(''.join(i.get('text', '') for i in rep['items'])) if rep else None
+        if not 0 <= a.threshold <= 1:
+            raise SystemExit('Use a threshold between 0 and 1.')
+        ranked = hwcs_review.rank_glyphs(st['library'], used, a.threshold)
+        a.chars = ''.join(dict.fromkeys(''.join(p['pair'] for p in ranked['pairs'])))
+        if not a.chars:
+            print('No pairs above the similarity threshold.')
+            return
+        print('Review pairs:', ' '.join(p['pair'] for p in ranked['pairs']))
     if a.chars:
         os.makedirs(out_dir, exist_ok=True)
-        out, _ = run([script('make_template.py'), '--chars', a.chars, '--paper', st['paper'],
+        out, _ = run([script('make_template.py'), '--chars', a.chars, '--copies', str(getattr(a,'copies',None) or
+                      (4 if getattr(a,'confusable',False) else 2)), '--paper', (last_report(st) or {}).get('paper') or st['paper'] or 'A4',
                       '--out', os.path.join(out_dir, 'template.pdf'), '--id', f'{os.path.basename(st.work)}-sup{k}',
                       '--title', 'Supplement'])
         lay = os.path.join(out_dir, 'template_layout.json')
@@ -611,6 +624,11 @@ def targets_of(op, blocks, ids):
     return [i for b, i in pairs if b[0] == 'para'][:2]
 
 
+def cmd_proof(a, st):
+    import hwcs_press
+    hwcs_press.proof(st, a)
+
+
 def cmd_status(a, st):
     if not st.d:
         print(f'{st.work}: nothing yet - hwcs.py start SHEET --paper A4|Letter')
@@ -643,7 +661,11 @@ def main():
     p.add_argument('--add-again', action='store_true', help='pages read before add extra variants '
                    '(default: they replace that page\'s earlier glyphs)')
     p = sp.add_parser('supplement')
-    p.add_argument('--chars', help='boxes for exactly these characters (default: whatever the sheet still lacks)')
+    choice = p.add_mutually_exclusive_group()
+    choice.add_argument('--chars', help='boxes for exactly these characters (default: whatever the sheet still lacks)')
+    choice.add_argument('--confusable', action='store_true', help='practice similar-looking pairs from the last render')
+    p.add_argument('--copies', choices=range(1, 6), type=int)
+    p.add_argument('--threshold', type=float, default=.90)
     p = sp.add_parser('render')
     p.add_argument('--preview', action='store_true', help='fast 200-dpi draft')
     p.add_argument('--final', metavar='NAME', help='also zip the library as NAME_handwriting_library.zip')
@@ -670,12 +692,19 @@ def main():
     p = sp.add_parser('sketch')
     p.add_argument('figure', help='NAME.sketch to draw, or a picture to start one from')
     p.add_argument('--width', type=float, help='share of the column width (default: as in content.md, else 0.8)')
+    p = sp.add_parser('proof', help='export a separate print proof and measure edge clearance')
+    p.add_argument('--dpi', choices=(300,600), type=int, default=300)
+    p.add_argument('--mono', action='store_true')
+    p.add_argument('--contrast', type=float, default=1.)
+    p.add_argument('--stroke', type=float, default=0., help='extra stroke width in mm')
+    p.add_argument('--safe', type=float, default=8.)
+    p.add_argument('--flip', choices=('short','long'))
     sp.add_parser('status')
     a = ap.parse_args()
     st = State(os.path.abspath(a.work))
     t0 = time.time()
     {'start': cmd_start, 'plan': cmd_plan, 'ingest': cmd_ingest, 'supplement': cmd_supplement,
-     'render': cmd_render, 'status': cmd_status, 'elements': cmd_elements, 'edit': cmd_edit,
+     'render': cmd_render, 'status': cmd_status, 'proof': cmd_proof, 'elements': cmd_elements, 'edit': cmd_edit,
      'editor': cmd_editor, 'sketch': cmd_sketch}[a.cmd](a, st)
     if a.cmd not in ('status', 'elements', 'edit', 'editor', 'sketch'):
         print(f'({time.time() - t0:.0f}s)')

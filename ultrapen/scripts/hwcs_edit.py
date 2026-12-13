@@ -12,6 +12,8 @@ import hwcs_engine as E
 
 # op -> (required fields, optional fields)
 PRESENTATION = {
+    'paper': (('format','margin'), ()),
+    'legibility': (('enabled',), ()),
     'color': ((), ('id', 'kind', 'color')),
     'size': (('id', 'scale'), ()),
     'space': (('id',), ('before', 'after')),
@@ -257,6 +259,11 @@ def check_op(op, kinds_by_id, library_ids=None, words_by_id=None):
             if not (f == 'after' and op[f] == 0) and op[f] not in kinds_by_id:
                 return f'{o}: there is no element #{op[f]} (hwcs.py elements lists them)'
     k = kinds_by_id.get(op.get('id'))
+    if o == 'paper':
+        if op['format'] not in ('A4','Letter') or type(op['margin']) not in (int,float) or not 0 <= op['margin'] <= 25:
+            return 'paper: use A4 or Letter with a 0 to 25 mm margin'
+    if o == 'legibility' and type(op['enabled']) is not bool:
+        return 'legibility: enabled must be true or false'
     if o == 'color':
         if ('id' in op) == ('kind' in op):
             return 'color: give either "id" or "kind"'
