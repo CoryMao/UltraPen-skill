@@ -80,7 +80,7 @@ Read `ultrapen/SKILL.md` and follow it from step 0. In short:
 
 - Never commit a user's handwriting: glyph libraries, filled templates, renders or `editor.html` made from
   a real person's writing. Tests use font glyphs only. The README pictures in `docs/images/` are the one
-  exception: rendered from the public MathWriting dataset (CC BY-NC-SA 4.0, see `docs/images/LICENSE.md`);
-  no dataset files or glyph library are in the repository.
+  exception: rendered in the author's handwriting with the author's consent (see `docs/images/LICENSE.md`); the author's glyph
+  library is not in the repository and must never be added.
 - Keep `SKILL.md` the single source of the workflow; keep the README install table and this file in step
   with it.

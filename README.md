@@ -17,9 +17,8 @@ English · [简体中文](README.zh-CN.md)
 
 <img src="docs/images/hero.png" alt="The same cheat sheet typed (left) and handwritten by UltraPen (right)" width="100%">
 
-<sub>Left: the typed sheet. Right: the same sheet written by UltraPen. The demo writer's glyphs are real
-handwriting from the <a href="https://arxiv.org/abs/2404.10690">MathWriting</a> dataset (Google, CC BY-NC-SA 4.0);
-with your own template, every glyph is yours.</sub>
+<sub>Left: the typed sheet. Right: the same sheet written by UltraPen. The handwriting is the author's own,
+from one filled template; with your template, every glyph is yours.</sub>
 
 </div>
 
@@ -150,8 +149,8 @@ in [SKILL.md](ultrapen/SKILL.md).
 ## Examples
 
 - **Cheat sheet:** 2 pages of math and statistics, A4 landscape, 4 columns, in
-  [`examples/math-stats/`](ultrapen/examples/math-stats/). Rendered with the demo
-  writer: [page 1](docs/images/example-page1.png) · [page 2](docs/images/example-page2.png) ·
+  [`examples/math-stats/`](ultrapen/examples/math-stats/). Rendered in the author's
+  handwriting: [page 1](docs/images/example-page1.png) · [page 2](docs/images/example-page2.png) ·
   [close-up](docs/images/zoom.png).
 - **Homework:** one A4 portrait page with a proof, a matrix and a probability, in
   [`examples/homework/`](ultrapen/examples/homework/). Rendered:
@@ -255,6 +254,5 @@ noncommercial organizations such as schools. Commercial use is not covered; ask 
 The bundled DejaVu Sans font has its own licence:
 [DejaVuSans-LICENSE.txt](ultrapen/assets/DejaVuSans-LICENSE.txt).
 
-The pictures in `docs/images/` are licensed separately under
-[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): their handwriting is adapted from
-the MathWriting dataset. See [docs/images/LICENSE.md](docs/images/LICENSE.md).
+The pictures in `docs/images/` show the author's real handwriting and are not covered by the code
+licence: see [docs/images/LICENSE.md](docs/images/LICENSE.md).

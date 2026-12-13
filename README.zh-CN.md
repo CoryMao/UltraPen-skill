@@ -17,8 +17,8 @@
 
 <img src="docs/images/hero.png" alt="同一份小抄：左边是打字版，右边是 UltraPen 写出的手写版" width="100%">
 
-<sub>左：打字版小抄。右：UltraPen 写出的同一份小抄。演示用的字形是 Google
-<a href="https://arxiv.org/abs/2404.10690">MathWriting</a> 数据集里的真人手写（CC BY-NC-SA 4.0）；用你自己填的模板，每个字都是你写的。</sub>
+<sub>左：打字版小抄。右：UltraPen 写出的同一份小抄。图里是作者本人的笔迹，
+来自作者填的一份模板；用你自己填的模板，每个字都是你写的。</sub>
 
 </div>
 
@@ -145,7 +145,7 @@ agent 会先问齐还缺的信息（纸张、文档、之前保存的 `*_library
 ## 示例
 
 - **小抄：** 2 页数学与统计，A4 横向四栏，在
-  [`examples/math-stats/`](ultrapen/examples/math-stats/)。用演示书写者渲染的结果：
+  [`examples/math-stats/`](ultrapen/examples/math-stats/)。用作者本人笔迹渲染的结果：
   [第 1 页](docs/images/example-page1.png) · [第 2 页](docs/images/example-page2.png) ·
   [局部放大](docs/images/zoom.png)。
 - **作业：** 一页 A4 竖版，有证明、矩阵和概率题，在
@@ -242,5 +242,4 @@ python3 tests/test_import.py                        # 约 20 秒
 不包括商业用途；如需商用，请在 GitHub 上联系作者。附带的 DejaVu Sans 字体有自己的许可证：
 [DejaVuSans-LICENSE.txt](ultrapen/assets/DejaVuSans-LICENSE.txt)。
 
-`docs/images/` 里的图片单独以 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授权：
-图中的笔迹改编自 MathWriting 数据集。详见 [docs/images/LICENSE.md](docs/images/LICENSE.md)。
+`docs/images/` 里的图片是作者本人的真实笔迹，不适用代码的许可证，详见 [docs/images/LICENSE.md](docs/images/LICENSE.md)。

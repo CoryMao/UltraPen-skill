@@ -1,17 +1,13 @@
 # Licence of the pictures in this folder
 
 The pictures in `docs/images/` (hero.png, how-it-works.png, example-page1.png, example-page2.png,
-zoom.png, homework.png) are licensed under
-[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), separately from the code of
-this repository (PolyForm Noncommercial 1.0.0, see [../../LICENSE](../../LICENSE)).
+zoom.png, homework.png) show the real handwriting of the author of UltraPen, rendered by UltraPen from one
+filled template. They are not covered by the licence of the code (PolyForm Noncommercial 1.0.0, see
+[../../LICENSE](../../LICENSE)).
 
-The handwriting in them is not one person's sheet: each character is drawn from real handwritten
-samples in the [MathWriting dataset](https://arxiv.org/abs/2404.10690) (Google, 2024), licensed
-CC BY-NC-SA 4.0. The samples were picked, deskewed and redrawn with one pen, then run through UltraPen's
-template, calibration and rendering. Changes were made. The typed panels are rendered with
-DejaVu Sans.
+Copyright (c) 2026 CoryMao. All rights reserved, except that you may show and share these pictures
+unchanged when you write about UltraPen. Do not cut glyphs out of them, build a handwriting library or a
+font from them, or use them in any other way to imitate the author's handwriting.
 
-> Philippe Gervais, Anastasiia Fadeeva, Andrii Maksai. *MathWriting: A Dataset For Handwritten
-> Mathematical Expression Recognition.* arXiv:2404.10690, 2024.
-
-No MathWriting data or glyph library is included in this repository, only these rendered pictures.
+The typed panels are rendered with DejaVu Sans. No glyph library is included in this repository, only
+these rendered pictures.
