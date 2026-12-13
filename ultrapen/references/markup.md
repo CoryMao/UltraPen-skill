@@ -33,6 +33,7 @@ it (`"bold": "highlight"`, colour `colors.highlight`): fake-bold handwriting loo
 
 Supported:
 - **Scripts and primes:** `^ _ '`; a superscript that is one mark (`^*`, `^\prime`, `^\dagger`, `^\circ`) sits at the top-right corner of its base at a size of its own
+- **Math legibility.** `√(I/A)`, `√{I/A}`, `\sqrt{I/A}` and indexed roots support extending bars. Group a multi-term radicand explicitly. Ordinary side scripts use actual ink bounds, with a default maximum of 0.74 of the parent glyph height. Set `script_ink_max` in the handwriting parameters to adjust this cap, or use 0 for raw script scaling. Stacked operator limits have their own spacing.
 - **Structures:** `\frac \dfrac \tfrac \binom \sqrt[n]{}`
 - **Accents:** `\hat \bar \overline \tilde \vec \dot \ddot \underline`
 - **Delimiters:** `\left..\right` (any delimiter, incl. `.` `\|` `\{` `\langle`), `\big \Big \bigg \Bigg` (`l`/`r`/`m` variants), `\middle`

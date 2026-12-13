@@ -55,6 +55,7 @@ def fill(pdf, layout, hand, habits, out_dir, kind, natural_lib=None):
         E.set_style({})
         E.set_library(E.Lib(natural_lib if kind == 'lines' else hand), calibrated=False)
         E.set_hand(habits if pg['kind'] == 'lines' else {})
+        E.HAND['script_ink_max'] = 0.0  # measure the raw writer before print corrections
         E.HAND['math_play'] = 0.0     # the planted habits exactly: calibration must measure them back
         E.RNG = np.random.default_rng(pg['page'])
         if pg['kind'] == 'cells':

@@ -50,6 +50,7 @@ def clamp(k, v):
 def use_hand(P):
     """the engine with habits P, without the random play of the math layout (it would blur every measurement)"""
     E.set_hand(P)
+    E.HAND['script_ink_max'] = 0.0  # measure the raw writer before print corrections
     E.HAND['math_play'] = 0.0
 
 
