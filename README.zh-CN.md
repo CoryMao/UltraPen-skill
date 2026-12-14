@@ -226,6 +226,7 @@ AGENTS.md, llms.txt       给 AI agent 的说明和索引
 python3 -m pip install -r ultrapen/requirements.txt
 python3 ultrapen/scripts/selftest.py   # 约 20 秒
 python3 tests/test_sheet_first.py                    # 约 1 分钟，加 --paper Letter 测 US Letter
+python3 tests/test_proof.py
 python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
 python3 tests/test_align.py                         # 约 30 秒
 python3 tests/test_pen.py                           # 约 5 秒

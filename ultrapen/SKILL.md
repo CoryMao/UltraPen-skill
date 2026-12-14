@@ -193,6 +193,8 @@ airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.
 
 ## 7. Check - `render` runs it
 
+For optional ink checks and a separate grayscale or print PDF use `proof`. [Details](references/proof.md).
+
 1. **PROBLEM** lines (missing glyphs, unknown LaTeX commands, overflow, lines touching, ink past a
    column edge): fix every one. The notes (synthetic stand-ins, small size, library check not done
    or undecided) are for you to judge.

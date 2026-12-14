@@ -311,6 +311,9 @@ def place_record(it, got, p, c, ox, oy, PXMM, colw_mm, xh_mm):
                     info['standin'] = si               # ... and the writer has none of their own
             if marks:
                 info['marks'] = marks
+            if E.STYLE.get('review'):
+                import hwcs_review
+                info.update(hwcs_review.line_metrics(it))
             got['info'] = info
         rec.update(got['info'])
     return rec
@@ -559,8 +562,13 @@ def make(sh, out_dir, dpi, xh=None, png_level=3, pdf=True, log=print, shape_cach
     t1 = time.time()
     from concurrent.futures import ThreadPoolExecutor
     pool = ThreadPoolExecutor(2)          # PNG encoding releases the GIL: save a page while drawing the next
+    if cfg.get('review'):
+        import hwcs_review
+        edges = []
     paths, saving, later = [], [], []
     for p, img in enumerate(draw_pages(cols, geo, cfg, xh, dpi, placed, item_cache, check)):
+        if cfg.get('review'):
+            edges.append(hwcs_review.margins(img, dpi))
         path = os.path.join(out_dir, f'page{p + 1}.png')
         save = (lambda im, pa: lambda: Image.fromarray(im).save(pa, dpi=(dpi, dpi), compress_level=png_level))(img, path)
         if defer is None:
@@ -590,6 +598,9 @@ def make(sh, out_dir, dpi, xh=None, png_level=3, pdf=True, log=print, shape_cach
               'items': placed, 'elements': HE.elements(blocks, sh.ids, placed)}
     if dpi == CHECK_DPI:
         report['collisions'] = check            # qa.py check reads these instead of drawing every line again
+
+    if cfg.get('review'):
+        report['review'] = hwcs_review.review(report, edges, cfg)
 
     def write():
         for f in [pool.submit(fn) for fn in later]:

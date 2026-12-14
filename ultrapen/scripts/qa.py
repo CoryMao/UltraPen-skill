@@ -363,10 +363,15 @@ def cmd_check(a):
     elif left:
         notes.append(f'library check: {len(left)} flagged variant(s) not decided yet (disable or ok them): ' +
                      ', '.join(f"{f['id']} {f['ch']}" for f in left[:12]))
+    review = rep.get('review', {})
+    if review.get('issues'):
+        from collections import Counter
+        counts = Counter(i['kind'] for i in review['issues'])
+        notes.append('review findings: ' + ', '.join(f'{k} ({n})' for k,n in counts.items()))
     spots = spot_crops(rep, issues, a.spots, out_dir)
     res = {'report': os.path.abspath(a.report), 'xh_mm': rep['xh_mm'], 'columns': rep['columns_used'],
            'columns_target': rep['columns_target'], 'last_column_fill': rep['last_column_fill'],
-           'problems': problems, 'notes': notes, 'library_check': state, 'spots': spots}
+           'review': review, 'problems': problems, 'notes': notes, 'library_check': state, 'spots': spots}
     os.makedirs(out_dir, exist_ok=True)
     json.dump(res, open(os.path.join(out_dir, 'check.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(f"render check ({time.time() - t0:.0f}s): x-height {rep['xh_mm']:.2f} mm, {rep['columns_used']}/"
