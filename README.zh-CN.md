@@ -227,6 +227,7 @@ python3 -m pip install -r ultrapen/requirements.txt
 python3 ultrapen/scripts/selftest.py   # 约 20 秒
 python3 tests/test_sheet_first.py                    # 约 1 分钟，加 --paper Letter 测 US Letter
 python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
+python3 tests/test_confusable.py
 python3 tests/test_align.py                         # 约 30 秒
 python3 tests/test_pen.py                           # 约 5 秒
 python3 tests/test_sketch.py                        # 约 25 秒
