@@ -255,9 +255,23 @@ def cmd_supplement(a, st):
     while os.path.exists(st.W(f'supplement{k}')):
         k += 1
     out_dir = st.W(f'supplement{k}')
+    if getattr(a, 'confusable', False):
+        import hwcs_confusable
+        used = hwcs_confusable.used_chars(st)
+        if not 0 <= a.threshold <= 1:
+            raise SystemExit('Use a threshold between 0 and 1.')
+        ranked = hwcs_confusable.rank_glyphs(st['library'], used, a.threshold)
+        if ranked['best']:
+            print('Suggested glyph ids:', json.dumps(ranked['best'], ensure_ascii=False))
+        a.chars = ''.join(dict.fromkeys(''.join(p['pair'] for p in ranked['pairs'])))
+        if not a.chars:
+            print('No pairs above the similarity threshold.')
+            return
+        print('Review pairs:', ' '.join(p['pair'] for p in ranked['pairs']))
     if a.chars:
         os.makedirs(out_dir, exist_ok=True)
-        out, _ = run([script('make_template.py'), '--chars', a.chars, '--paper', st['paper'],
+        out, _ = run([script('make_template.py'), '--chars', a.chars, '--copies', str(getattr(a,'copies',None) or
+                      (4 if getattr(a,'confusable',False) else 2)), '--paper', (last_report(st) or {}).get('paper') or st['paper'] or 'A4',
                       '--out', os.path.join(out_dir, 'template.pdf'), '--id', f'{os.path.basename(st.work)}-sup{k}',
                       '--title', 'Supplement'])
         lay = os.path.join(out_dir, 'template_layout.json')
@@ -643,7 +657,11 @@ def main():
     p.add_argument('--add-again', action='store_true', help='pages read before add extra variants '
                    '(default: they replace that page\'s earlier glyphs)')
     p = sp.add_parser('supplement')
-    p.add_argument('--chars', help='boxes for exactly these characters (default: whatever the sheet still lacks)')
+    choice = p.add_mutually_exclusive_group()
+    choice.add_argument('--chars', help='boxes for exactly these characters (default: whatever the sheet still lacks)')
+    choice.add_argument('--confusable', action='store_true', help='practice similar-looking pairs from the full sheet')
+    p.add_argument('--copies', choices=range(1, 6), type=int)
+    p.add_argument('--threshold', type=float, default=.90)
     p = sp.add_parser('render')
     p.add_argument('--preview', action='store_true', help='fast 200-dpi draft')
     p.add_argument('--final', metavar='NAME', help='also zip the library as NAME_handwriting_library.zip')

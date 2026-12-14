@@ -172,6 +172,8 @@ row should be closer to `you`. A value that is clearly wrong can be overridden i
 
 ## 5. Gaps - `supplement`
 
+For lookalike glyphs use `supplement --confusable`. [Details](references/confusable.md).
+
 After a template made for the sheet, usually nothing is missing. If `ingest` prints `NO GLYPH for`
 (a box left empty, a variant disabled, the sheet edited afterwards):
 
