@@ -77,6 +77,12 @@ textarea { width: 100%; min-height: 70px; border: 1px solid var(--line); border-
 details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 #tip { position: fixed; pointer-events: none; z-index: 10; background: #1d2027; color: #fff; font-size: 12px; padding: 3px 7px; border-radius: 4px; display: none; max-width: 360px; }
 @media (max-width: 800px) { main { flex-direction: column; } aside { width: auto; height: 50%; border-left: 0; border-top: 1px solid var(--line); } }
+.guide{display:none;position:absolute;border:1px dashed #ec602f;pointer-events:none}
+.guides .guide,.el.sel .grip{display:block}
+.gray canvas{filter:grayscale(1)}
+.grip{display:none;position:absolute;bottom:-4px;right:-3px;background:#3159ab;width:10px;height:10px;cursor:nwse-resize;touch-action:none}
+details{max-height:240px;overflow:auto}
+summary{cursor:pointer}
 </style>
 </head>
 <body>
@@ -291,9 +297,9 @@ function buildPages() {
       box.addEventListener('mouseenter', ev => hot(e.id, true, ev));
       box.addEventListener('mousemove', ev => tipMove(ev));
       box.addEventListener('mouseleave', () => hot(e.id, false));
-      div.append(box);
+      bindBox(box,e);div.append(box);
     }
-    pagesEl.append(div);
+    bindPage(div);pagesEl.append(div);
   });
   pagesEl.onclick = () => { sel = []; refresh(); };
   applyZoom();
@@ -469,9 +475,15 @@ function panel() {
       const old = P.querySelector('.where'); if (old) old.remove();
       where.classList.add('where'); P.querySelector('.glyphs').after(where);
     }, glyphChar[String(id)] || first, chosenVariant(id))));
-    const ta = h('textarea', {}, e.edit_text || '');
-    P.append(...sect(t('text'), ta, h('div', {class: 'row'}, h('button', {on: {click: () => {
-      if (ta.value.trim() && ta.value !== (e.edit_text || '')) addOp({op: 'text', id, set: ta.value}); }}}, t('saveText'))),
+    const ta = h('textarea', {class:'edit'}, drafts[id]??current('text',id,'set')??e.edit_text??'');
+    ta.oninput=()=>{drafts[id]=ta.value;bottom();};
+    const extra=e.kind==='display'?displayTools(ta,id):null;
+    P.append(...sect(t('text'), ta, extra, h('div', {class: 'row'}, h('button', {on: {click: () => {
+      if (!ta.value.trim()) return;
+      delete drafts[id];
+      pending=pending.filter(o=>!(o.op==='text' && o.id===id && o.set!==undefined));
+      if (ta.value !== (e.edit_text || '')) addOp({op:'text',id,set:ta.value});
+      else refresh(); }}}, t('saveText'))),
       h('div', {class: 'hint'}, t('textHint'))));
   }
   const ins = h('textarea', {placeholder: L === 'zh' ? '例如：* 新的要点' : 'e.g. * a new bullet'});
@@ -502,6 +514,7 @@ function multiPanel(P) {
 }
 
 function sheetPanel(P) {
+  reviewTools(P);
   P.append(h('h2', {}, t('sheet')), h('div', {class: 'hint'}, t('pick')));
   if (D.orphans.length) P.append(h('div', {class: 'warn'}, t('orphans') + ' ' + D.orphans.map(describe).join('; ')));
   const st = D.locked ? t('locked', D.locked.toFixed(3)) : t('fitted', D.xh_mm.toFixed(3));
@@ -563,21 +576,21 @@ function habitPreview(vals, box) {
     } catch (e) { /* the server stopped: no preview */ } finally { if (seq === prevSeq) box.classList.remove('busy'); }
   }, 120);
 }
-function update(nd, secs, keepPending) {
+function update(nd, secs) {
   // live: the new page data from the server, without reloading (keeps the scroll position and the selection;
-  // after an undo also the changes not applied yet)
+  // drafts and pending changes belong only to their original revision)
   const top = pagesEl.scrollTop, left = pagesEl.scrollLeft, keep = sel.slice();
   for (const k of Object.keys(D)) if (!(k in nd)) delete D[k];
+  clearSaved();
+  drafts = {};
   Object.assign(D, nd);
   EL.clear(); D.elements.forEach(e => EL.set(e.id, e));
   ORDER.length = 0; ORDER.push(...D.elements.map(e => e.id));
-  const ok = op => (op.id === undefined || EL.has(op.id)) && (!['insert', 'move'].includes(op.op) || !op.after || EL.has(op.after));
-  pending = keepPending ? pending.filter(ok) : [];
-  removed = keepPending ? removed.map(o => D.edits.find(e => JSON.stringify(e) === JSON.stringify(o))).filter(Boolean) : [];
-  if (!keepPending) sizeReq = null;
+  pending = [];
+  removed = [];
+  sizeReq = null;
   delArmed = null;
   sel = keep.filter(id => EL.has(id));
-  sessionStorage.removeItem('hwcs-pending');
   lastStatus = t('updated', secs.toFixed(1)) + ((D.problems || []).length ? '\n' + t('found') + '\n' + D.problems.slice(0, 6).join('\n') : '');
   labels(); buildPages(); refresh();
   pagesEl.scrollTop = top; pagesEl.scrollLeft = left;
@@ -605,6 +618,8 @@ async function makeCode() {
 function bottom() {
   const B = $('#bottom');
   B.innerHTML = '';
+  document.querySelectorAll('#panel,#pages,#bottom').forEach(el=>el.inert=busy);
+  for(const id of Object.keys(drafts)) B.append(h('button',{on:{click:()=>jump(+id)}},tr('草稿 ','Draft ')+id),h('button',{on:{click:()=>{delete drafts[id];refresh();}}},'×'));
   const n = pending.length + removed.length + (sizeReq ? 1 : 0);
   B.append(h('h2', {}, t('pending') + (n ? ` (${n})` : '')));
   if (!n) { B.append(h('div', {class: 'muted'}, t('nothing'))); }
@@ -619,19 +634,19 @@ function bottom() {
     const status = h('div', {id: 'status', class: failed || ((D.problems || []).length && lastStatus) ? 'warn' : ''}, busy ? t('applying') : lastStatus);
     const run = async (url, body, isUndo) => {
       if (busy) return;                    // one apply or undo at a time
-      busy = true; go.disabled = undo.disabled = true; status.className = ''; status.textContent = t('applying');
+      busy = true; document.querySelectorAll('#panel,#pages,#bottom').forEach(el=>el.inert=true); go.disabled = undo.disabled = true; status.className = ''; status.textContent = t('applying');
       try {
         const t0 = performance.now();
         const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-HWCS-Token': D.token}, body});
         const j = await r.json();
         busy = false;
-        if (j.ok && j.data) update(j.data, (performance.now() - t0) / 1000, isUndo);
+        if (j.ok && j.data) update(j.data, (performance.now() - t0) / 1000);
         else lastStatus = t('failed') + (isUndo ? j.log.slice(-600) : j.log.split('\n').filter(x => /not applied|PROBLEM|Error|error|stopped/.test(x)).join('\n').slice(0, 800));
       } catch (e) { lastStatus = t('failed') + e; }
       busy = false;
       bottom();
     };
-    const go = h('button', {class: 'primary', disabled: !n || busy, on: {click: () => run('/api/apply', JSON.stringify(payload()), false)}}, t('apply'));
+    const go = h('button', {class: 'primary', disabled: !n || busy || Object.keys(drafts).length>0, on: {click: () => run('/api/apply', JSON.stringify(payload()), false)}}, t('apply'));
     const undo = h('button', {disabled: busy, on: {click: () => run('/api/undo', '{}', true)}}, t('undoLive'));
     B.append(h('div', {class: 'row'}, go, undo, n ? h('button', {on: {click: () => { pending.pop(); refresh(); }}}, t('undoLast')) : null), status,
       h('div', {class: 'hint'}, t('liveHint', D.dpi || 200)));
@@ -651,7 +666,7 @@ function bottom() {
     }}}, t('download'));
     B.append(h('div', {class: 'row'}, mk, cp, dl, n ? h('button', {on: {click: () => { pending.pop(); refresh(); }}}, t('undoLast')) : null), code, h('div', {class: 'hint'}, t('codeHint')));
   }
-  try { sessionStorage.setItem('hwcs-pending', JSON.stringify({rev: D.rev, pending, removed, sizeReq})); } catch (e) { /* private mode */ }
+  persist();
 }
 
 // ------------------------------------------------------------------ chrome
@@ -674,9 +689,186 @@ addEventListener('keydown', ev => {
   if (ev.key === 'Escape') { sel = []; refresh(); }
   if ((ev.ctrlKey || ev.metaKey) && ev.key === 'z' && pending.length) { pending.pop(); refresh(); ev.preventDefault(); }
 });
+const tr = (zh,en) => L==='zh' ? zh : en;
+const draftKey = 'hwcs:draft:'+D.workspace;
+let drafts = {}, gray=false, guides=false, remember=false;
+function clearSaved() {
+  for(const name of ['sessionStorage','localStorage']) {
+    try { window[name].removeItem(draftKey); } catch (_) {}
+  }
+}
+function persist() {
+  try {
+    const store=remember ? localStorage : sessionStorage;
+    if (pending.length || removed.length || sizeReq || Object.keys(drafts).length)
+      store.setItem(draftKey,JSON.stringify({rev:D.rev,pending,removed,sizeReq,drafts}));
+    else store.removeItem(draftKey);
+  } catch (_) { /* storage unavailable */ }
+}
+function readDraft() {
+  for(const name of ['sessionStorage','localStorage']) {
+    try {
+      const store=window[name], saved=JSON.parse(store.getItem(draftKey)||'null');
+      if(saved && saved.rev===D.rev) {
+        remember=name==='localStorage';
+        return saved;
+      }
+      store.removeItem(draftKey);
+    } catch (_) {}
+  }
+  return null;
+}
+async function request(path, data={}) {
+  const res=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-HWCS-Token':D.token},body:JSON.stringify(data)});
+  const r=await res.json();
+  if(!r.ok) throw Error(r.log);
+  return r;
+}
+function displayTools(ta,id) {
+  let timer, seq=0;
+  const preview=h('div');
+  ta.oninput=()=>{
+    drafts[id]=ta.value; bottom();
+    if(!live) return;
+    clearTimeout(timer);
+    const n=++seq;
+    timer=setTimeout(async()=>{
+      if(!ta.isConnected) return;
+      try {
+        const r=await request('preview',{id,text:ta.value});
+        if(n===seq && r.images.length) preview.replaceChildren(h('img',{style:'width:100%',src:r.images.at(-1).src}));
+      } catch(err){ if(n===seq) preview.textContent=String(err); }
+    },350);
+  };
+  if(drafts[id]!=null) queueMicrotask(()=>{if(ta.isConnected) ta.oninput();});
+  const expand=h('button',{on:{click:()=>{
+    ta.value=ta.value.replace(/([a-zA-Zα-ωΑ-Ω](?:_\{[^{}]+\})?),([xyzrtθ])(?![A-Za-zα-ω])|([a-zA-Zα-ωΑ-Ω])_\{,([xyzrtθ])\}/gu,
+      (_,a,b,c,d)=>'\\frac{\\partial '+(a||c)+'}{\\partial '+(b||d)+'}');
+    ta.oninput();
+  }}},tr('展开逗号偏导（请核对）','Expand comma derivatives · check result'));
+  return h('div',{},expand,preview);
+}
+function jump(id,page) {
+  if(EL.has(id)) {sel=[id];refresh();}
+  const root=page?pagesEl.querySelector('[data-p="'+page+'"]'):pagesEl;
+  const el=root?.querySelector('.el[data-id="'+id+'"]') || root;
+  el?.scrollIntoView({block:'center'});
+}
+function reviewTools(P) {
+  const qa=D.review||{}, issues=qa.issues||[], ranks=D.ranks||{pairs:[]};
+  const btn=(label,click)=>h('button',{on:{click}},label);
+  const mm=h('input',{type:'number',step:0.5,min:0,max:25,value:current('paper',undefined,'margin')??qa.safe_mm??9,style:'width:60px'});
+  const paper=format=>{if(mm.reportValidity()){sizeReq='unlock';addOp({op:'paper',format,margin:+mm.value});}};
+  const limits=h('input',{type:'number',min:.50,max:.95,step:.01,style:'width:65px',value:current('hand',undefined,'set')?.integral_scale??D.integral_scale,
+    on:{change:e=>{if(e.target.reportValidity())addOp({op:'hand',set:{integral_scale:+e.target.value}});}}});
+  const leg=current('legibility',undefined,'enabled')??D.legibility;
+  const toggle=(label,v,change)=>h('label',{},h('input',{type:'checkbox',checked:v,on:{change:e=>change(e.target.checked)}}),label);
+  const report=h('details',{},h('summary',{},tr('检查 ','Review ')+issues.length+' · '+ranks.pairs.length+tr(' 组易混字',' lookalikes')));
+  (qa.margins||[]).forEach((m,i)=>report.append(h('div',{class:'hint'},'P'+(i+1)+' L/T/R/B '+(m?Object.values(m).join('/')+' mm':'—'))));
+  for(const pair of ranks.pairs) {
+    const row=h('div',{class:'row'},pair.pair+' '+Math.round(100*pair.similarity)+'%');
+    for(const ch of pair.pair) {
+      const gid=ranks.best[ch];
+      if(gid!=null) row.append(btn(tr('选用 ','Use ')+ch+' #'+gid,()=>addOp({op:'variant',char:ch,glyph:gid})));
+    }
+    report.append(row);
+  }
+  for(const x of issues) {
+    const id=x.id??(x.char?D.elements.find(e=>e.text?.includes(x.char))?.id:null);
+    report.append(btn([id?'#'+id:'',x.kind,x.char,x.mm!=null?x.mm+' mm':'',x.ratio].filter(Boolean).join(' '),()=>jump(id,x.page)));
+  }
+  P.append(h('div',{class:'row'},
+    toggle(tr('关闭后保留草稿','Keep drafts after closing'),remember,v=>{clearSaved();remember=v;persist();}),
+    btn(tr('清除草稿和待应用修改','Clear drafts and pending edits'),()=>{
+      drafts={};pending=[];removed=[];sizeReq=null;remember=false;clearSaved();refresh();
+    })));
+  P.append(h('h3',{},D.paper+' · '+D.xh_mm.toFixed(3)+' mm'),
+    h('div',{class:'row'},mm,'mm',...['Letter','A4'].map(f=>btn(f,()=>paper(f)))),
+    h('div',{class:'row'},toggle(tr('安全线','Guides'),guides,v=>{guides=v;document.body.classList.toggle('guides',v);}),
+      toggle(tr('灰度','Gray'),gray,v=>{gray=v;document.body.classList.toggle('gray',v);})),
+    D.integral_scale!=null && h('div',{class:'row'},toggle(tr('公式增强','STEM'),leg,v=>{sizeReq='unlock';addOp({op:'legibility',enabled:v});}),tr('积分限','Integral bounds'),limits),
+    h('div',{class:'hint'},tr('拖动排序，选中后拖右下角缩放，Shift 框选，双击编辑。','Drag to reorder, resize at corner, Shift-drag to select, double-click to edit.')), (D.review?.issues || D.ranks) && report);
+  if(!live) return;
+  async function action(path,data) {
+    if(busy||pending.length||removed.length||sizeReq||Object.keys(drafts).length) {
+      lastStatus=tr('请先处理草稿和待应用修改','Finish drafts and pending edits first');bottom();return;
+    }
+    busy=true;bottom(); const start=performance.now();
+    try {
+      const r=await request(path,data);
+      if(r.data) update(r.data,(performance.now()-start)/1000);
+      else {
+        pending.push(...r.ops);
+        if(r.ops.length)sizeReq='lock';
+        lastStatus=r.ops.length?tr('请核对调整','Review changes'):tr('没有安全的放大空间','No safe enlargement');
+      }
+    } catch(e){lastStatus=String(e);}
+    finally {busy=false;refresh();}
+  }
+  const row=h('div',{class:'row'},btn(tr('按栏优化','Balance columns'),()=>action('balance')));
+  if(D.history?.length) {
+    const hist=h('select',{},...D.history.map(n=>h('option',{value:n},'#'+n)));
+    row.append(hist,btn(tr('恢复快照','Restore'),()=>action('restore',{n:+hist.value})));
+  }
+  P.append(row);
+}
+function bindBox(box,e) {
+  const id=e.id;
+  box.ondblclick=()=>{sel=[id];refresh();const ta=$('#panel textarea.edit');if(ta){ta.focus();ta.scrollIntoView({block:'nearest'});}};
+  box.draggable=true;
+  box.ondragstart=ev=>{if(ev.shiftKey||busy)return ev.preventDefault();ev.dataTransfer.setData('application/x-hwcs',String(id));};
+  box.ondragover=ev=>ev.preventDefault();
+  box.ondrop=ev=>{
+    ev.preventDefault();const src=+ev.dataTransfer.getData('application/x-hwcs');
+    if(!EL.has(src)||src===id||busy)return;
+    const r=box.getBoundingClientRect(), after=ev.clientY>r.top+r.height/2?id:ORDER[ORDER.indexOf(id)-1]||0;
+    if(src!==after)addOp({op:'move',id:src,after});
+  };
+  const grip=h('span',{class:'grip'});
+  box.append(grip);
+  grip.onpointerdown=ev=>{
+    box.draggable=false;
+    ev.stopPropagation();ev.preventDefault();
+    const w=box.offsetWidth, fig=e.kind==='fig',old=box.style.width;
+    const base=fig?(current('figure',id,'width')??e.fig_width??.8):(current('size',id,'scale')??1);
+    const factor=p=>Math.max(fig ? .05 : .3,Math.min(fig?1:3,base*(1+(p.clientX-ev.clientX)/w)));
+    grip.setPointerCapture(ev.pointerId);
+    grip.onpointermove=p=>{box.style.width=w*factor(p)/base+'px';};
+    grip.onpointercancel=grip.onpointerup=p=>{
+      box.draggable=true;grip.onpointermove=null;box.style.width=old;
+      if(p.type==='pointerup'&&Math.abs(p.clientX-ev.clientX)>2) {
+        const v=+factor(p).toFixed(3);addOp(fig?{op:'figure',id,width:v}:{op:'size',id,scale:v});
+      }
+    };
+  };
+  grip.onclick=ev=>ev.stopPropagation();
+}
+function bindPage(div) {
+  const m=D.review?.safe_mm??9;
+  div.append(h('div',{class:'guide',style:'inset:'+100*m/D.page_mm[1]+'% '+100*m/D.page_mm[0]+'%'}));
+  div.onpointerdown=e=>{
+    if(!e.shiftKey||e.button||busy||e.target.closest('.grip'))return;
+    const rect=div.getBoundingClientRect(),mark=h('div',{style:'position:absolute;pointer-events:none;background:#367cff22;border:1px dashed blue'});
+    let ids=null;
+    const move=p=>{
+      const x=Math.min(e.clientX,p.clientX),y=Math.min(e.clientY,p.clientY),w=Math.abs(p.clientX-e.clientX),h=Math.abs(p.clientY-e.clientY);
+      if(!ids&&w+h<6)return;
+      div.setPointerCapture(e.pointerId);div.append(mark);
+      Object.assign(mark.style,{left:x-rect.left+'px',top:y-rect.top+'px',width:w+'px',height:h+'px'});
+      ids=new Set();
+      div.querySelectorAll('.el').forEach(el=>{const r=el.getBoundingClientRect();if(r.right>x&&r.left<x+w&&r.bottom>y&&r.top<y+h)ids.add(+el.dataset.id);});
+    };
+    const end=p=>{
+      document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',end);document.removeEventListener('pointercancel',end);mark.remove();
+      if(ids&&p.type==='pointerup'){sel=[...ids];refresh();const stop=e=>e.stopPropagation();div.addEventListener('click',stop,true);setTimeout(()=>div.removeEventListener('click',stop,true),0);}
+    };
+    document.addEventListener('pointermove',move);document.addEventListener('pointerup',end);document.addEventListener('pointercancel',end);
+  };
+}
+
 try {
-  const s = JSON.parse(sessionStorage.getItem('hwcs-pending') || 'null');
-  if (s && s.rev && s.rev === D.rev) { pending = s.pending || []; removed = (s.removed || []).map(o => D.edits.find(e => JSON.stringify(e) === JSON.stringify(o))).filter(Boolean); sizeReq = s.sizeReq || null; }
+  const s = readDraft();
+  if (s && s.rev && s.rev === D.rev) { drafts=s.drafts||{}; pending = s.pending || []; removed = (s.removed || []).map(o => D.edits.find(e => JSON.stringify(e) === JSON.stringify(o))).filter(Boolean); sizeReq = s.sizeReq || null; }
 } catch (e) { /* ignore */ }
 labels();
 buildPages();

@@ -481,6 +481,8 @@ def setup(args_cfg, library, figures, content_path, calibrated=True, edits=None,
     """load config, library and blocks; edits: an edits document (hwcs_edit.load_edits) whose 'hand' ops apply;
     lib: the library already loaded (E.Lib of library)"""
     cfg = load_cfg(args_cfg)
+    import hwcs_balance
+    hwcs_balance.settings(cfg, edits)
     E.set_style(cfg)
     E.set_library(lib if lib is not None else E.Lib(library), calibrated=calibrated)   # + LIB/style.json habits
     neat = min(1.0, max(0.0, float(cfg.get('neat') or 0.0)))

@@ -76,6 +76,7 @@ Read `ultrapen/SKILL.md` and follow it from step 0. In short:
   python3 tests/test_align.py && python3 tests/test_pen.py && python3 tests/test_sketch.py
   python3 tests/test_sheet_first.py          # about 1 minute
   python3 tests/test_import.py               # about 20 seconds
+  python3 tests/test_editor_tools.py
   ```
 
 - Never commit a user's handwriting: glyph libraries, filled templates, renders or `editor.html` made from
