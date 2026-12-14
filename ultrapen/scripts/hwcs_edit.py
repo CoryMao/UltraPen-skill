@@ -20,6 +20,7 @@ PRESENTATION = {
     'reroll': (('id',), ('word', 'nth', 'line')),
     'variant': (('char', 'glyph'), ('id',)),
     'hand': (('set',), ()),
+    'legibility': (('enabled',), ()),
 }
 CONTENT = {
     'text': (('id',), ('find', 'replace', 'all', 'set')),
@@ -295,6 +296,8 @@ def check_op(op, kinds_by_id, library_ids=None, words_by_id=None):
         if library_ids is not None and op['glyph'] not in library_ids.get(E.CHAR_MAP.get(op['char'], op['char']), ()):
             have = ', '.join(library_ids.get(op['char'], [])) or 'none'
             return f'variant: the library has no glyph "{op["glyph"]}" for "{op["char"]}" (its variants: {have})'
+    if o == 'legibility' and type(op['enabled']) is not bool:
+        return 'legibility: enabled must be true or false'
     if o == 'hand':
         bad = [x for x in op['set'] if x not in E.DEFAULT_HAND]
         if bad:

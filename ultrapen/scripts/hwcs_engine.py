@@ -68,6 +68,7 @@ STYLE = json.loads(json.dumps(DEFAULT_STYLE))
 def set_style(cfg):
     global STYLE
     STYLE = json.loads(json.dumps(DEFAULT_STYLE))
+    STYLE['legibility'] = bool((cfg or {}).get('legibility'))
     for k in ('colors', 'palette', 'sizes'):
         STYLE[k].update((cfg or {}).get(k, {}))
     if cfg and 'leading' in cfg:
@@ -116,6 +117,7 @@ DEFAULT_HAND = {
     'limits': 'auto',          # sum/prod limits: 'auto' = below/above in displays, 'below' = always, 'side' = never
     'op_limits': 'auto',       # same for max/min/argmax/lim
     'prime_scale': 0.95,
+    'integral_scale': 0.74,
     'math_play': 0.05,         # relative noise on every use of a math layout value (raise, drop, size, gap); 0 = off
 }
 HAND = dict(DEFAULT_HAND)
@@ -480,6 +482,8 @@ def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None
         return Box(0.6 * size, 1.0 * size, 0)
     H = HAND
     s = size * (1 + rn(H['jit_size'] * jit))
+    if mathmode and STYLE.get('legibility') and ch in ('b','h','k','l') and v.top > 0:
+        s *= min(1.4, max(1., 1.32 / v.top))
     sx = H['width_scale'] * (1 + rn(H['jit_width'] * jit))
     it = dict(k='g', v=v, x=0.02 * size - v.cl * s * sx, y=rn(H['jit_y'] * jit) * size, s=s, sx=sx, sy=1.0,
               rot=rn(H['jit_rot'] * jit), sh=H['slant'] + rn(H['jit_shear'] * jit), bold=bold, color=color)
@@ -652,8 +656,14 @@ class St:
         f = hp('limit_scale') if self.level == 0 else hp('script_scale2')
         return St(max(self.size * f, 0.42), False, self.bold, self.level + 1, self.color)
 
+    def integral_limit(self):
+        scale = hp('integral_scale') if self.level == 0 else hp('script_scale2')
+        return St(max(self.size * scale, 0.42), False, self.bold, self.level + 1, self.color)
+
     def frac(self):
         f = HAND['frac_scale'] if self.level == 0 else HAND['frac_scale2']
+        if STYLE.get('legibility'):
+            f = max(f, .80 if self.level == 0 else .92)
         return St(self.size * f, False, self.bold, self.level + 1, self.color)
 
     def with_bold(self):
@@ -779,6 +789,9 @@ class MathParser:
             a = self.parse_atom(st)
             if a is not None:
                 atoms.append(a)
+        if STYLE.get('legibility'):
+            import hwcs_stem
+            hwcs_stem.delimiters(atoms, st.size)
         return atoms
 
     def parse_atom(self, st):
@@ -816,6 +829,9 @@ class MathParser:
             elif name in SKIP_ARG_CMDS:
                 self.group_raw()
                 return None
+            elif name == 'pd':
+                u, x = self.group_raw(), self.group_raw()
+                base = frac(math_box(r'\partial ' + u, st.frac()), math_box(r'\partial ' + x, st.frac()), st)
             elif name in ('frac', 'dfrac', 'tfrac', 'cfrac'):
                 n = self.parse_group(st.frac())
                 d = self.parse_group(st.frac())
@@ -1008,6 +1024,7 @@ class MathParser:
                                      ls={'(': 0.24, '[': 0.16}.get(ch, 0.07 if ch in ')]' else 0.09))
         # scripts
         sup = sub = None
+        integral_bounds = STYLE.get('legibility') and tok in ('∫','∮',r'\int',r'\oint',r'\iint')
         primes = 0
         raised = False
         while True:
@@ -1021,10 +1038,10 @@ class MathParser:
                 if rs:                                   # ^* ^\prime ^\dagger: a mark at the top-right corner
                     sup, raised = raised_box(rs, st), True
                 else:
-                    sup = self.parse_script(st.limit() if limits else st.script())
+                    sup = self.parse_script(st.limit() if limits else st.integral_limit() if integral_bounds else st.script())
             elif nx == '_':
                 self.next()
-                sub = self.parse_script(st.limit() if limits else st.script(sub=True))
+                sub = self.parse_script(st.limit() if limits else st.integral_limit() if integral_bounds else st.script(sub=True))
             elif nx in ('\\limits', '\\nolimits'):
                 self.next()
                 if nx == '\\limits':
@@ -1140,6 +1157,8 @@ def hlist(atoms, st):
             box.w += b.w
             continue
         gap = mspace(prev, cls, st) if prev else 0.0
+        if STYLE.get('legibility') and prev == 'punct' and st.level == 0:
+            gap = max(gap, .40 * st.size)
         box.add(b, box.w + gap, 0)
         box.w += gap + b.w
         box.h = max(box.h, b.h)

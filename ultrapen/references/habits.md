@@ -189,6 +189,7 @@ The editor has sliders for the nine most used; set the rest by asking the agent 
 | `sub_factor` | 下标相对上标<br>subscript factor | 1 | 下标比上标再大或再小的比例。1 表示一样大。<br>Subscripts relative to superscripts. 1 = the same size. |
 | `script_digit` | 上下标里的数字<br>digits in scripts | 0.84 | 上下标里的数字额外放大或缩小的比例。<br>Extra factor for digits in scripts. |
 | `script_star` | 上下标里的星号<br>star in scripts | 1.55 | 上下标里的 * 额外放大的比例（* 本身很小）。只有一个 * 的上标（如 `C^*`）不用它，按墨迹大小贴在右上角。<br>Extra factor for '*' in scripts (the star itself is small). A superscript that is only a star (`C^*`) does not use it: it is sized by its ink and sits at the top-right corner. |
+| `integral_scale` | 积分上下限大小<br>integral bound size | 0.74 | 公式增强模式的积分上下限相对正文的大小。<br>Size of integral bounds relative to the body in STEM mode. |
 | `limit_scale` | 上下限大小<br>limit size | 0.74 | 写在求和号、max 上下方的上下限相对正文的大小。<br>Size of the limits written above and below sums and max, relative to the body. |
 | `sup_min` | 上标抬高（最少）<br>superscript raise | 0.62 | 上标的基线至少抬高多少（x 高）。调大上标更高。校准时如果只量到几个数字指数，只采纳量出变化的一部分（最多 ±0.3）。只有一个 * ′ † ° 的上标不用它，直接贴在右上角。<br>How far a superscript is raised at least (x-heights). Larger puts superscripts higher. Measured on only a few digit exponents, calibration keeps part of the change (at most ±0.3). A superscript that is only * ′ † ° does not use it: it sits at the top-right corner. |
 | `sup_max` | 上标抬高（最多）<br>superscript raise cap | 1 | 矮的字母后面，上标最多抬高多少（x 高）。<br>The most a superscript is raised after a short letter (x-heights). |

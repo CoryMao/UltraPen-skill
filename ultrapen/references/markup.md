@@ -147,3 +147,14 @@ PNGs are 8-bit grayscale, where 255 is full ink. Use `libtool.py` to list, revie
 Also in the library folder: `style.json` (measured habits, above), `natural/*.png` (the writer's real
 lines; the image-generation style reference) and `review/` (contact sheets, `calibration*.png`:
 you / default / calibrated). `libtool.py zip` keeps everything except `review/`.
+
+### Optional STEM layout
+
+Use `\pd{u}{x}` for a full first partial, equivalent to `\frac{\partial u}{\partial x}`.
+This command also works with the default layout.
+
+Set `"legibility": true` in config.json or apply `{"op":"legibility","enabled":true}`.
+This raises minimum nested fraction scales, adjusts short ascenders, adds spacing after
+punctuation and grows paired parentheses or brackets around tall expressions. Inspect
+the new line breaks. Set `hand.integral_scale` (default 0.74) for integral bounds in this
+mode. `hand.limit_scale` still controls stacked sums. Deeper levels use `script_scale2`.
