@@ -219,6 +219,8 @@ airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.
 
 ## 8. Edit - `elements` / `edit`
 
+For drag editing, paper refit, drafts and snapshot restore see the editor controls. [Details](references/editor-tools.md).
+
 When the user asks for changes ("this formula in blue", "start Statistics on page 2", "the word
 'variance' looks off", a number they read off the graphical editor), turn the request into edit
 ops; the ops, examples and rules are in [references/edits.md](references/edits.md).

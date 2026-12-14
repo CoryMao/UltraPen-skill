@@ -496,6 +496,9 @@ def setup(args_cfg, library, figures, content_path, calibrated=True, edits=None,
                                             os.path.join(os.path.dirname(os.path.abspath(content_path)), 'figures')]
     E.FIG_DIRS[:] = figs
     blocks = E.load_blocks(content_path, spans)
+    if edits:
+        import hwcs_balance
+        hwcs_balance.settings(cfg, edits)
     return cfg, blocks
 
 

@@ -241,6 +241,7 @@ python3 tests/test_align.py                         # ~30 s
 python3 tests/test_pen.py                           # ~5 s
 python3 tests/test_sketch.py                        # ~25 s
 python3 tests/test_import.py                        # ~20 s
+python3 tests/test_editor_tools.py
 ```
 
 The tests simulate a writer with font glyphs and planted habits, and check that the whole loop measures

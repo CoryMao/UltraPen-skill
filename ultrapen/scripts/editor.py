@@ -11,6 +11,7 @@ existing edits, the current writing habits and small pictures of the library var
 sheet uses.  It never loads anything from the network.  A code looks like HWCS1:<base64url(deflate(JSON))>;
 `hwcs.py edit --import CODE_OR_FILE` applies it.
 """
+from pathlib import Path
 import argparse, base64, hashlib, io, json, os, secrets, sys, threading, time, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -105,6 +106,67 @@ def sheet_title(work, cfg):
     return name or 'UltraPen'
 
 
+def revision(work, rep, ids):
+    """Bind drafts to the document, element registry, settings and library revision."""
+    digest = hashlib.sha256(json.dumps(ids).encode())
+    lib = Path(rep['library'])
+    for path in [Path(rep['content']), Path(work)/'edits.json', Path(work)/'ids.json',
+                 Path(rep['config']), lib/'index.json', lib/'style.json']:
+        digest.update(str(path.resolve()).encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest() if path.is_file() else b'-')
+    # Glyph image replacements can leave index.json unchanged.
+    folder = lib/'glyphs'
+    if folder.is_dir():
+        for f in sorted(folder.glob('*.png')):
+            st = f.stat()
+            digest.update(repr((f.name, st.st_mtime_ns, st.st_size)).encode())
+    return digest.hexdigest()
+
+
+def restore_plan(work, n, files):
+    """Validate every path before even taking the undo snapshot."""
+    root = Path(os.path.abspath(work))
+    real = root.resolve(strict=True)
+    if root.is_symlink() or type(n) is not int or n < 1:
+        raise ValueError('Invalid work folder or snapshot')
+
+    def check(path, directory=False, required=False):
+        path = Path(os.path.abspath(path))
+        relative = path.relative_to(root)
+        current = root
+        for part in relative.parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError('Linked restore path')
+        path.resolve().relative_to(real)
+        if required or path.exists():
+            if directory:
+                if not path.is_dir():
+                    raise ValueError('Invalid directory')
+            elif not path.is_file() or path.stat().st_nlink != 1:
+                raise ValueError('Expected a regular file')
+        return path
+
+    folder = check(root/'history'/str(n), directory=True, required=True)
+    check(root/'hwcs.json', required=True)
+    out = check(root/'out', directory=True)
+    if out.exists():
+        for entry in out.iterdir():
+            check(entry, directory=entry.is_dir())
+    plan = []
+    for f in files:
+        dst = check(f)
+        check(dst.parent, directory=True, required=True)
+        src = check(folder/dst.name)
+        absent = check(folder/(dst.name + '.absent'))
+        if src.exists() == absent.exists():
+            raise ValueError('Incomplete or ambiguous snapshot')
+        plan.append((src if src.exists() else None, dst))
+    if len({dst.name for _, dst in plan}) != len(files):
+        raise ValueError('Ambiguous destinations')
+    return plan
+
+
 def sheet_data(work, live=False, token=None, rep=None, sh=None, images=None, thumbs=None):
     """everything the page needs, from the work folder's last render (or, live: the report, Sheet and page images
     of the render just made, and the glyph pictures kept in thumbs)"""
@@ -157,8 +219,13 @@ def sheet_data(work, live=False, token=None, rep=None, sh=None, images=None, thu
         chars.update(it.get('text', ''))
     chars.discard(' ')
     cfg = sh.cfg
-    ep = os.path.join(work, 'edits.json')
-    rev = hashlib.sha256(content.encode('utf-8') + (open(ep, 'rb').read() if os.path.exists(ep) else b'')).hexdigest()
+    ranks = None
+    if cfg.get('review') and (Path(HERE) / 'hwcs_confusable.py').is_file():
+        import hwcs_confusable
+        groups, _ = sh.layout(rep['xh_mm'], final=False)
+        chars.update(ch for group in groups for _, it in group for ch in RS.item_text(it))
+        ranks = hwcs_confusable.rank_glyphs(rep['library'], chars)
+    rev = revision(work, rep, sh.ids)
     return {
         'v': 1, 'title': sheet_title(work, cfg), 'made': time.strftime('%Y-%m-%d %H:%M'), 'rev': rev[:16],
         'dpi': rep['dpi'], 'page_mm': rep.get('page_mm') or
@@ -175,6 +242,12 @@ def sheet_data(work, live=False, token=None, rep=None, sh=None, images=None, thu
                    'gray': '#555555'},
         'live': bool(live), 'token': token or '', 'orphans': rep.get('orphans') or [],
         'problems': live_problems(rep),
+        'history': sorted([int(f.name) for f in os.scandir(os.path.join(work, 'history'))
+                           if f.name.isdigit() and f.is_dir(follow_symlinks=False)], reverse=True)
+                   if live and os.path.isdir(os.path.join(work, 'history')) else [],
+        'legibility': cfg.get('legibility',False), 'integral_scale': E.HAND.get('integral_scale'),
+        'review': rep.get('review') or {'safe_mm': cfg.get('safe_mm', 9)}, 'ranks': ranks, 'paper': cfg['paper'],
+        'workspace': hashlib.sha256(os.path.realpath(work).encode()).hexdigest()[:16],
     }
 
 
@@ -333,7 +406,35 @@ class Live:
             self.log(f'applied and re-rendered in {dt:.2f}s')
             return True, buf.getvalue(), self.data
 
-    def preview(self, hand, bid=None, width=24.0, xh_px=28):
+    def restore(self, n):
+        import hwcs
+        import shutil
+        import hwcs_edit as HE
+        with self.lock:
+            if type(n) is not int or n not in self.data['history']:
+                raise ValueError('Unknown snapshot')
+            if self.writer:
+                self.writer.join()
+            files = hwcs.edit_files(self.st)
+            if files != hwcs.edit_files(hwcs.State(self.work)):
+                raise ValueError('Project changed. Reload before restoring.')
+            plan = restore_plan(self.work, n, files)
+            HE.snapshot(self.work, files)
+            try:
+                for src, dst in plan:
+                    if src is not None:
+                        shutil.copy2(src, dst)
+                    else:
+                        dst.unlink(missing_ok=True)
+                self.render()
+                self.changed = True
+                return self.data
+            except (Exception, SystemExit):
+                HE.undo(self.work, files)
+                self.render()
+                raise
+
+    def preview(self, hand, bid=None, width=24.0, xh_px=28, text=None):
         """one element (bid, else a paragraph or, for math habits, a formula) written now and with the habits
         changed to hand: [(label, data URL)], drawn small and fast; nothing is kept"""
         import numpy as np
@@ -358,13 +459,21 @@ class Live:
             if pick is None:
                 pick = next((p for p in pairs if p[0][0] == 'para' and len(str(p[0][1])) >= 80), pairs[0])
             b, i = pick
+            if text is not None:
+                if not isinstance(text, str) or len(text)>4096 or b[0]!='display' or bid!=i:
+                    raise ValueError('Select a display equation (4096 characters max)')
+                candidate = E.parse_blocks(text)
+                if len(candidate)!=1 or candidate[0][0]!='display':
+                    raise ValueError('Expected one display block')
+                width = min(110, sh.geo.cols(self.rep['xh_mm'])[0])
             saved = dict(E.HAND)
             out = []
             try:
                 for label, extra in (('now', {}), ('new', hand)):
                     E.HAND.update({k: (v if isinstance(E.DEFAULT_HAND[k], str) else float(v)) for k, v in extra.items()
                                    if k in E.DEFAULT_HAND})
-                    shapes = E.shape_blocks([b], sh.cfg['seed'], [i], sh.look)
+                    block = candidate[0] if label == 'new' and text is not None else b
+                    shapes = E.shape_blocks([block], sh.cfg['seed'], [i], sh.look)
                     items = [it for it in E.items_from_shapes(shapes, width) if it.kind != 'gap'][:4]
                     h = sum(E.item_height(it) for it in items) + 0.6
                     cv = E.Canvas(int((width + 1.0) * xh_px), int(h * xh_px), xh_px)
@@ -385,7 +494,7 @@ class Live:
             return out
 
 
-def serve(work, port=8765, open_browser=False):
+def serve(work, port=8765, open_browser=False, ready=None):
     """a local server: the page, plus POST /api/apply and /api/undo (hwcs.py edit, then a render from memory) and
     /api/preview (one element with changed habits).  Listens on 127.0.0.1 only; every POST must carry the page's
     token.  The answer of apply and undo holds the new page data: the page updates without reloading."""
@@ -438,6 +547,18 @@ def serve(work, port=8765, open_browser=False):
                 return
             n = int(self.headers.get('Content-Length') or 0)
             body = self.rfile.read(n).decode('utf-8') if n else '{}'
+            if self.path in ('/api/balance','/api/restore'):
+                import hwcs_balance
+                try:
+                    if self.path == '/api/restore':
+                        res = dict(ok=True, data=live.restore(json.loads(body)['n']))
+                    else:
+                        with live.lock:
+                            res = dict(ok=True, ops=hwcs_balance.balance(live.sh, live.rep['xh_mm']))
+                except (Exception, SystemExit) as exc:
+                    res = dict(ok=False, log=str(exc))
+                self.send(200, json.dumps(res).encode('utf-8'))
+                return
             if self.path == '/api/apply':
                 ok, log, data = live.edit(import_=body)
             elif self.path == '/api/undo':
@@ -445,7 +566,7 @@ def serve(work, port=8765, open_browser=False):
             elif self.path == '/api/preview':
                 try:
                     q = json.loads(body)
-                    res = {'ok': True, 'images': live.preview(dict(q.get('set') or {}), q.get('id'))}
+                    res = {'ok': True, 'images': live.preview(dict(q.get('set') or {}), q.get('id'), text=q.get('text'))}
                 except (ValueError, KeyError, TypeError) as e:
                     res = {'ok': False, 'log': str(e)}
                 self.send(200, json.dumps(res).encode('utf-8'))
@@ -465,7 +586,9 @@ def serve(work, port=8765, open_browser=False):
             super().handle_error(request, client_address)
 
     srv = Server(('127.0.0.1', port), H)
-    url = f'http://127.0.0.1:{port}/'
+    if ready is not None:
+        ready(srv, live)
+    url = f'http://127.0.0.1:{srv.server_port}/'
     print(f'editor (live): {url}  - open it in a browser on this computer; Ctrl+C stops it', flush=True)
     if open_browser:
         import webbrowser
@@ -477,6 +600,7 @@ def serve(work, port=8765, open_browser=False):
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    srv.server_close()
     if live.writer is not None:
         live.writer.join()
     if live.changed:
