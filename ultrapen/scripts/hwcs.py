@@ -611,6 +611,11 @@ def targets_of(op, blocks, ids):
     return [i for b, i in pairs if b[0] == 'para'][:2]
 
 
+def cmd_proof(a, st):
+    import hwcs_press
+    hwcs_press.proof(st, a)
+
+
 def cmd_status(a, st):
     if not st.d:
         print(f'{st.work}: nothing yet - hwcs.py start SHEET --paper A4|Letter')
@@ -670,12 +675,19 @@ def main():
     p = sp.add_parser('sketch')
     p.add_argument('figure', help='NAME.sketch to draw, or a picture to start one from')
     p.add_argument('--width', type=float, help='share of the column width (default: as in content.md, else 0.8)')
+    p = sp.add_parser('proof', help='export a separate print proof and measure edge clearance')
+    p.add_argument('--dpi', choices=(300,600), type=int, default=300)
+    p.add_argument('--mono', action='store_true')
+    p.add_argument('--contrast', type=float, default=1.)
+    p.add_argument('--stroke', type=float, default=0., help='extra stroke width in mm')
+    p.add_argument('--safe', type=float, default=8.)
+    p.add_argument('--flip', choices=('short','long'))
     sp.add_parser('status')
     a = ap.parse_args()
     st = State(os.path.abspath(a.work))
     t0 = time.time()
     {'start': cmd_start, 'plan': cmd_plan, 'ingest': cmd_ingest, 'supplement': cmd_supplement,
-     'render': cmd_render, 'status': cmd_status, 'elements': cmd_elements, 'edit': cmd_edit,
+     'render': cmd_render, 'status': cmd_status, 'proof': cmd_proof, 'elements': cmd_elements, 'edit': cmd_edit,
      'editor': cmd_editor, 'sketch': cmd_sketch}[a.cmd](a, st)
     if a.cmd not in ('status', 'elements', 'edit', 'editor', 'sketch'):
         print(f'({time.time() - t0:.0f}s)')

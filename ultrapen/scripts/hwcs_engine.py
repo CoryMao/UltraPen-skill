@@ -70,6 +70,7 @@ def set_style(cfg):
     STYLE = json.loads(json.dumps(DEFAULT_STYLE))
     for k in ('colors', 'palette', 'sizes'):
         STYLE[k].update((cfg or {}).get(k, {}))
+    STYLE['review'] = bool((cfg or {}).get('review'))
     if cfg and 'leading' in cfg:
         STYLE['leading'] = float(cfg['leading'])
     for k, ok in (('bold', ('highlight', 'heavy', 'plain')), ('pen', ('even', 'scaled'))):
@@ -1034,7 +1035,11 @@ class MathParser:
             else:
                 break
         if primes or sup or sub:
+            parent = base
             base = attach(base, sup, sub, primes, st, limits, cls, raised=raised and sup is not None)
+            if STYLE.get('review') and not limits and not raised:
+                import hwcs_review
+                hwcs_review.mark_scripts(parent, base)
         return (base, cls)
 
     def raised_script(self):
@@ -1314,6 +1319,9 @@ def sqrt_box(c, st):
     bar['pts'][0] = (rw, H)                     # the bar starts where the root sign ends
     box.items.append(bar)
     box.add(mark_box(c, 'sqrt'), rw + pad, 0)
+    if STYLE.get('review'):
+        import hwcs_review
+        hwcs_review.mark_root(box)
     box.tall = True
     return box
 
