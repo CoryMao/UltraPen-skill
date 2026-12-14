@@ -61,6 +61,7 @@ def fill_pages(pdf, layout, hand_lib, habits, out_dir, tag, natural_lib=None, ki
         E.set_style({})
         E.set_library(E.Lib(natural_lib if pg.get('kind') == 'lines' and natural_lib else hand_lib), calibrated=False)
         E.set_hand(habits if pg.get('kind') == 'lines' else {})
+        E.HAND['script_ink_max'] = 0.0  # simulate raw handwriting, as in selftest.fill
         E.HAND['math_play'] = 0.0     # the planted habits exactly: calibration must measure them back
         E.RNG = np.random.default_rng(pg['page'])
         if pg.get('kind') == 'cells':

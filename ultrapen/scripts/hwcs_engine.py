@@ -99,6 +99,7 @@ DEFAULT_HAND = {
     'drift_len': 12.0,         # x-heights over which the drift forgets where it was (correlation length)
     'line_slide': 0.14,        # spread (x-heights) of a drawn line's slide up and down along its length (same memory)
     # math
+    'script_ink_max': 0.0,    # zero for raw handwriting measurement
     'axis': 0.55,              # height of fraction bars / centre of big operators and delimiters
     'script_scale': 0.74, 'script_scale2': 0.82,   # sub/superscript size (first level, deeper levels)
     'sub_factor': 1.0,         # subscripts relative to superscripts
@@ -781,6 +782,28 @@ class MathParser:
                 atoms.append(a)
         return atoms
 
+    def root_argument(self):
+        """Only group parentheses at a math root. Raw text and braced arguments own their tokens."""
+        if self.peek() != '(':
+            return
+        braces = depth = 0
+        for i in range(self.p, len(self.t)):
+            t = self.t[i]
+            if t == '{':
+                braces += 1
+            elif t == '}':
+                if not braces:
+                    return
+                braces -= 1
+            elif not braces and t == '(':
+                depth += 1
+            elif not braces and t == ')':
+                depth -= 1
+                if depth == 0:
+                    self.t.insert(i + 1, '}')
+                    self.t.insert(self.p, '{')
+                    return True
+
     def parse_atom(self, st):
         tok = self.next()
         if tok is None:          # the formula ended early (e.g. \frac{a): nothing more to draw
@@ -788,6 +811,13 @@ class MathParser:
         cls = 'ord'
         base = None
         limits = False
+        if tok == '√':
+            start = self.p
+            self.opt_raw()
+            arg = self.peek()
+            if arg not in (None, '}', ')', '=', '+', '&') and (arg != '(' or self.root_argument()):
+                tok = r'\sqrt'
+            self.p = start
         if tok == '{':
             atoms = self.parse_list(st, stop=('}',))
             self.next()
@@ -826,13 +856,16 @@ class MathParser:
                 base = binom(n, d, st)
             elif name == 'sqrt':
                 idx = self.opt_raw()
+                self.root_argument()
                 c = self.parse_group(st)
                 base = sqrt_box(c, st)
                 if idx:
                     ib = math_box(idx, st.script().script())
-                    nb = Box(base.w + 0.0, base.h, base.d)
-                    nb.add(ib, 0.0, 0.55 * base.h)
-                    nb.add(base, 0.0, 0)
+                    shift = max(0.0, ib.w - 0.34 * st.size)
+                    lift = 0.55 * base.h + ib.d
+                    nb = Box(base.w + shift, max(base.h, lift + ib.h), base.d)
+                    nb.add(ib, 0.0, lift)
+                    nb.add(base, shift, 0)
                     nb.tall = True
                     base = nb
             elif name in ('hat', 'widehat'):
@@ -1298,19 +1331,24 @@ def left_right(dl, inner, dr, st):
 
 def sqrt_box(c, st):
     s = st.size
-    H = c.h + 0.25 * s
+    H = c.h + max(0.28 * s, 2.0 * pen(s))
     D = c.d + 0.12 * s
     rw = 0.62 * s
     pad = 0.1 * s
     pts1 = [(0.0, 0.32 * H), (0.16 * s, 0.4 * H)]
     pts2 = [(0.16 * s, 0.4 * H), (0.34 * s, -D)]
     pts3 = [(0.34 * s, -D), (0.5 * s, 0.4 * H), (rw, H)]
-    box = Box(rw + pad + c.w + 0.25 * s, H + 0.1 * s, D)
+    # The optical advance may stop before a leaning letter or an inner rule ends.
+    right = max([c.w] + [ink_right(it) for it in c.items if it['k'] == 'g']
+                + [x for it in c.items if 'pts' in it for x, _ in it['pts']])
+    edge = rw + pad + right + 0.20 * s
+    box = Box(edge + 0.12 * s, H + 0.1 * s, D)
     pw = pen(s)
     box.items.append(stroke_item(pts1, pw, pw, st.color))
     box.items.append(stroke_item(pts2, pw, pw, st.color))
     box.items.append(stroke_item(pts3, pw, pw, st.color))
-    bar = hrule(rw, rw + pad + c.w + 0.15 * s, H, s, st.color, room=(H - c.h) / s)
+    bar = hrule(rw, edge, H, s, st.color, room=(H - c.h) / s)
+    bar['pts'][-1] = (edge, bar['pts'][-1][1])
     bar['pts'][0] = (rw, H)                     # the bar starts where the root sign ends
     box.items.append(bar)
     box.add(mark_box(c, 'sqrt'), rw + pad, 0)
@@ -1446,6 +1484,11 @@ def scale_box(b, k):
         it['y'] *= k
         if 's' in it:
             it['s'] *= k
+        if 'pts' in it:
+            it['pts'] = [(x*k, y*k) for x, y in it['pts']]
+            for key in ('thin', 'thick', 'hl_y'):
+                if key in it:
+                    it[key] *= k
     b.w, b.h, b.d = b.w * k, b.h * k, b.d * k
     return b
 
@@ -1457,6 +1500,35 @@ def raised_box(ch, st):
     if ink < 0.05:
         return b
     return scale_box(b, RAISED_INK.get(ch, 0.6) * st.size * (1 + rn(HAND['jit_size'])) / ink)
+
+
+def glyph_height(it):
+    """Ink height in layout units, excluding blank rows in a handwriting sample."""
+    v = it['v']
+    if 'ink_height' not in v.cache:
+        rows = np.flatnonzero(v.A.max(axis=1) > 0.22)
+        v.cache['ink_height'] = (rows[-1] - rows[0] + 1 if rows.size else 0) / v.ppu
+    return float(v.cache['ink_height'] * it['s'] * abs(it['sy']))
+
+
+def fit_script(base, group, size):
+    if group is None or HAND['script_ink_max'] <= 0:
+        return
+    # A drawn delimiter has no glyph. A punctuation dot is not a useful height reference.
+    bh = max((glyph_height(it) for it in base.items if it['k'] == 'g'), default=base.h + base.d)
+    glyphs = [it for it in group.items if it['k'] == 'g']
+    if bh < 0.35 * size or not glyphs:
+        return
+    height = max(map(glyph_height, glyphs))
+    if height <= 0:
+        return
+    target = min(min(0.95, HAND['script_ink_max']) * bh, 1.02 * size)
+    factor = min(1.0, target / height)
+    if len(glyphs) == 1 and glyphs[0]['v'].ch.isalnum():
+        # Recover small i and powers in denominators without inflating nested expressions.
+        factor = min(1.2, target / height, max(factor, 0.52 * bh / height))
+    if factor != 1.0:
+        scale_box(group, factor)
 
 
 def attach(base, sup, sub, primes, st, limits, cls, raised=False):
@@ -1491,6 +1563,9 @@ def attach(base, sup, sub, primes, st, limits, cls, raised=False):
         nb.tall = True
         return nb
     is_op = cls == 'op'
+    if not raised:
+        fit_script(base, sup, s)
+    fit_script(base, sub, s)
     if sup is not None:
         tag_box(sup, 'sup')
     if sub is not None:

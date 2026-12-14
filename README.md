@@ -235,6 +235,7 @@ AGENTS.md, llms.txt       instructions and an index for AI agents
 ```bash
 python3 -m pip install -r ultrapen/requirements.txt
 python3 ultrapen/scripts/selftest.py   # ~20 s
+python3 tests/test_math_ink.py
 python3 tests/test_sheet_first.py                    # ~1 min, add --paper Letter for US Letter
 python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
 python3 tests/test_align.py                         # ~30 s
