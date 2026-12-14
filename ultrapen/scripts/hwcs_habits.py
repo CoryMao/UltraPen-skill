@@ -105,6 +105,9 @@ HABITS = {
                     '上下标里的 * 额外放大的比例（* 本身很小）。只有一个 * 的上标（如 `C^*`）不用它，按墨迹大小贴在右上角。',
                     "Extra factor for '*' in scripts (the star itself is small). A superscript that is only a star (`C^*`) does not "
                     "use it: it is sized by its ink and sits at the top-right corner."),
+    'integral_scale': ('scripts', '积分上下限大小', 'integral bound size',
+                       '公式增强模式的积分上下限相对正文的大小。',
+                       'Size of integral bounds relative to the body in STEM mode.'),
     'limit_scale': ('scripts', '上下限大小', 'limit size',
                     '写在求和号、max 上下方的上下限相对正文的大小。',
                     'Size of the limits written above and below sums and max, relative to the body.'),

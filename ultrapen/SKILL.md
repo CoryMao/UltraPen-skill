@@ -74,6 +74,8 @@ photos of notes, the generic template), are in [references/by-hand.md](reference
 
 ## 2. Sheet -> markup - `start`
 
+For full partial derivatives (`\pd`) or opt-in STEM layout, see the markup reference. [Details](references/markup.md).
+
 `start` converts the sheet into `hwcs/content.md` and `hwcs/config.json`, sets the paper, and
 compares the text with the original (`hwcs/text_diff.txt`). From a `.tex` the comparison uses the PDF
 compiled from it when it lies next to it (same name, or the only PDF in the folder that is not a figure);
