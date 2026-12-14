@@ -12,7 +12,7 @@ def test_math_ink():
     st = E.St()
     for seed in range(20):
         E.RNG = np.random.default_rng(seed)
-        E.set_hand(dict(script_scale=1.05, script_digit=1.35, sub_factor=1.5))
+        E.set_hand(dict(script_scale=1.05, script_digit=1.35, sub_factor=1.5, script_ink_max=.74))
         for formula in ('b_0', 'x_i', 'x^2', 'Q^{-1}', 'σ_{rθ}', 'x_i^2'):
             b = E.math_box(formula, st)
             main = E.glyph_height(b.items[0])
@@ -37,10 +37,29 @@ def test_math_ink():
             E.set_hand(dict(script_scale=1.05, script_digit=1.35, script_ink_max=cap))
             main, power = E.math_box('x^2', st).items
             assert abs(E.glyph_height(power) / E.glyph_height(main) - cap) < 1e-6
-        E.set_hand(dict(script_scale=.5, sub_factor=.7))
+        E.set_hand(dict(script_scale=.5, sub_factor=.7, script_ink_max=.74))
         b = E.math_box('b_i', st)
-        assert E.glyph_height(b.items[1]) >= .519 * E.glyph_height(b.items[0])
-    assert E.radical_tokens(['√','(','x']) == ['√','(','x']
+        assert E.glyph_height(b.items[1]) <= .741 * E.glyph_height(b.items[0])
+    E.set_hand(dict(sup_max=.5, jit_y=0))
+    assert E.HAND['script_ink_max'] == 0
+    assert E.math_box('x^2', st).items[-1]['y'] == .5
+    for f in ('√(x', r'\text{√(x)}'):
+        assert not any('sqrt' in it.get('marks', ()) for it in E.math_box(f, st).items)
+    for f in (r'√[{a]}](x)', r'\sqrt[{a]}](x)'):
+        assert any('sqrt' in g.get('marks', ()) and g['v'].ch == 'x'
+                   for g in E.math_box(f, st).items if g['k']=='g')
+    E.set_hand(dict(script_ink_max=.74))
+    for rows in (0, 1):
+        base, sub = E.math_box('b', st), E.math_box('i', st)
+        g = sub.items[0]
+        import copy
+        v = g['v'] = copy.copy(g['v'])
+        v.cache = {}
+        v.A = np.zeros_like(v.A)
+        v.A[:rows] = 1
+        before = g['s']
+        E.fit_script(base, sub, 1.)
+        assert np.isclose(g['s']/before, 1.2 if rows else 1.)
     print('PASS')
 
 

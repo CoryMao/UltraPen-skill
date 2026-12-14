@@ -99,7 +99,7 @@ DEFAULT_HAND = {
     'drift_len': 12.0,         # x-heights over which the drift forgets where it was (correlation length)
     'line_slide': 0.14,        # spread (x-heights) of a drawn line's slide up and down along its length (same memory)
     # math
-    'script_ink_max': 0.74,    # zero for raw handwriting measurement
+    'script_ink_max': 0.0,    # zero for raw handwriting measurement
     'axis': 0.55,              # height of fraction bars / centre of big operators and delimiters
     'script_scale': 0.74, 'script_scale2': 0.82,   # sub/superscript size (first level, deeper levels)
     'sub_factor': 1.0,         # subscripts relative to superscripts
@@ -708,48 +708,11 @@ def old_font_switches(src):
         i = j
 
 
-def radical_tokens(tokens):
-    """Treat √(expression) as a grouped root. Keep parentheses and TeX token boundaries."""
-    if '√' not in tokens and r'\sqrt' not in tokens:
-        return tokens
-    pairs, stack = {}, []
-    for i, tok in enumerate(tokens):
-        if tok == '(':
-            stack.append(i)
-        elif tok == ')' and stack:
-            pairs[stack.pop()] = i
-    out, starts, ends = [], set(), set()
-    for i, tok in enumerate(tokens):
-        if tok in ('√', r'\sqrt'):
-            j = i + 1
-            while j < len(tokens) and tokens[j].isspace():
-                j += 1
-            if j < len(tokens) and tokens[j] == '[':
-                try:
-                    j = tokens.index(']', j + 1) + 1
-                except ValueError:
-                    j = len(tokens)
-                while j < len(tokens) and tokens[j].isspace():
-                    j += 1
-            # Leave standalone symbols and incomplete groups available for transcription.
-            if j < len(tokens) and (tokens[j] != '(' or j in pairs) and tokens[j] not in ('}', ')', '=', '+', '&'):
-                tok = r'\sqrt'
-                if j in pairs:
-                    starts.add(j)
-                    ends.add(pairs[j])
-        if i in starts:
-            out.append('{')
-        out.append(tok)
-        if i in ends:
-            out.append('}')
-    return out
-
-
 class MathParser:
     def __init__(self, src):
         if '\\' in src:
             src = old_font_switches(src)
-        self.t = radical_tokens(TOK.findall(src))
+        self.t = [x for x in TOK.findall(src)]
         self.p = 0
 
     def peek(self, skipws=True):
@@ -819,6 +782,28 @@ class MathParser:
                 atoms.append(a)
         return atoms
 
+    def root_argument(self):
+        """Only group parentheses at a math root. Raw text and braced arguments own their tokens."""
+        if self.peek() != '(':
+            return
+        braces = depth = 0
+        for i in range(self.p, len(self.t)):
+            t = self.t[i]
+            if t == '{':
+                braces += 1
+            elif t == '}':
+                if not braces:
+                    return
+                braces -= 1
+            elif not braces and t == '(':
+                depth += 1
+            elif not braces and t == ')':
+                depth -= 1
+                if depth == 0:
+                    self.t.insert(i + 1, '}')
+                    self.t.insert(self.p, '{')
+                    return True
+
     def parse_atom(self, st):
         tok = self.next()
         if tok is None:          # the formula ended early (e.g. \frac{a): nothing more to draw
@@ -826,6 +811,13 @@ class MathParser:
         cls = 'ord'
         base = None
         limits = False
+        if tok == '√':
+            start = self.p
+            self.opt_raw()
+            arg = self.peek()
+            if arg not in (None, '}', ')', '=', '+', '&') and (arg != '(' or self.root_argument()):
+                tok = r'\sqrt'
+            self.p = start
         if tok == '{':
             atoms = self.parse_list(st, stop=('}',))
             self.next()
@@ -864,6 +856,7 @@ class MathParser:
                 base = binom(n, d, st)
             elif name == 'sqrt':
                 idx = self.opt_raw()
+                self.root_argument()
                 c = self.parse_group(st)
                 base = sqrt_box(c, st)
                 if idx:
@@ -1261,9 +1254,7 @@ AXIS = 0.55          # default; the live value is HAND['axis']
 
 def frac(n, d, st):
     s = st.size
-    gap = max(0.16, hp('frac_gap')) * s
-    if any('sup' in it.get('tags', ()) for it in d.items):
-        gap += 0.10 * s
+    gap = hp('frac_gap') * s
     W = max(n.w, d.w) + hp('frac_over') * s
     ax = HAND['axis'] * s
     ny = ax + gap + max(n.d, 0.12 * s)
@@ -1516,7 +1507,7 @@ def glyph_height(it):
     v = it['v']
     if 'ink_height' not in v.cache:
         rows = np.flatnonzero(v.A.max(axis=1) > 0.22)
-        v.cache['ink_height'] = (rows[-1] - rows[0] + 1 if rows.size else v.A.shape[0]) / v.ppu
+        v.cache['ink_height'] = (rows[-1] - rows[0] + 1 if rows.size else 0) / v.ppu
     return float(v.cache['ink_height'] * it['s'] * abs(it['sy']))
 
 
@@ -1535,7 +1526,7 @@ def fit_script(base, group, size):
     factor = min(1.0, target / height)
     if len(glyphs) == 1 and glyphs[0]['v'].ch.isalnum():
         # Recover small i and powers in denominators without inflating nested expressions.
-        factor = min(target / height, max(factor, 0.52 * bh / height))
+        factor = min(1.2, target / height, max(factor, 0.52 * bh / height))
     if factor != 1.0:
         scale_box(group, factor)
 
@@ -1586,15 +1577,13 @@ def attach(base, sup, sub, primes, st, limits, cls, raised=False):
         up = up if raised else max(hp('supsub_up') * s, base.h - 0.55 * sup.h - (0.1 * s))
         if primes:
             up = max(up, 0.95 * s)
-        if not raised:
-            up = max(up, 0.78*s, base.h - 0.34*sup.h)
-        sdn = max(hp('supsub_dn') * s, 0.34*s, sub.h - 0.52*base.h)
+        sdn = hp('supsub_dn') * s
         dn = max(sdn, base.d + 0.1 * s if is_op else sdn)
         if up - sup.d - (sub.h - dn) < 0.2 * s:
             dn = sup.d - up + sub.h + 0.2 * s
         out.add(sup, out.w + 0.02 * s, up)
         out.add(sub, base.w + 0.02 * s, -dn)
-        out.w = max(out.w + sup.w, base.w + sub.w) + 0.14 * s
+        out.w = max(out.w + sup.w, base.w + sub.w) + 0.06 * s
         out.h = max(out.h, up + sup.h)
         out.d = max(out.d, dn + sub.d)
     elif sup is not None:
@@ -1602,17 +1591,15 @@ def attach(base, sup, sub, primes, st, limits, cls, raised=False):
             up = max(hp('sup_min') * s, base.h - 0.6 * sup.h)
             if not base.tall:
                 up = min(up, hp('sup_max') * s)
-            up = max(up, 0.78*s, base.h - 0.34*sup.h)
         if primes:
             up = max(up, 1.0 * s)
         out.add(sup, out.w + 0.02 * s, up)
-        out.w += sup.w + 0.12 * s
+        out.w += sup.w + 0.06 * s
         out.h = max(out.h, up + sup.h)
     elif sub is not None:
         dn = hp('sub_drop_op' if is_op else 'sub_drop') * s
-        dn = max(dn, 0.34*s, sub.h - 0.52*base.h)
-        out.add(sub, out.w + 0.035 * s, -dn)
-        out.w += sub.w + 0.16 * s
+        out.add(sub, out.w + 0.0 * s, -dn)
+        out.w += sub.w + 0.06 * s
         out.d = max(out.d, dn + sub.d)
     return out
 

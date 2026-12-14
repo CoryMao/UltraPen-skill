@@ -20,7 +20,7 @@ MAX_DPI = 200
 HAND_KEYS = [  # habit, min, max, step (the sliders of the editor)
     ('word_space', 0.2, 1.6, 0.02), ('letter_space', 0.0, 0.4, 0.01), ('slant', -0.3, 0.3, 0.01),
     ('line_tilt', 0.0, 0.02, 0.001), ('jit_rot', 0.0, 3.0, 0.1), ('jit_size', 0.0, 0.12, 0.005),
-    ('word_dy', 0.0, 0.15, 0.005), ('script_scale', 0.5, 1.0, 0.01), ('script_ink_max', 0.5, 0.9, 0.01), ('rel_space', 0.1, 1.0, 0.02),
+    ('word_dy', 0.0, 0.15, 0.005), ('script_scale', 0.5, 1.0, 0.01), ('script_ink_max', 0.0, 0.9, 0.01), ('rel_space', 0.1, 1.0, 0.02),
 ]
 
 

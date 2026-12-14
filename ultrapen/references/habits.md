@@ -191,7 +191,7 @@ The editor has sliders for the nine most used; set the rest by asking the agent 
 |---|---|---|---|
 | `axis` | 数学轴高度<br>math axis | 0.55 | 分数线、求和号中心和大括号中心的高度（x 高）。<br>Height of fraction bars and of the centre of big operators and tall brackets (x-heights). |
 | `script_scale` | 上下标大小<br>script size | 0.74 | 上标、下标相对正文的大小。0.7 是正文的 70%。<br>Size of sub- and superscripts relative to the body. 0.7 is 70% of the body size. |
-| `script_ink_max` | 上下标字高上限<br>script ink height cap | 0.74 | 按主字符实际笔迹高度限制普通上下标。0.74 表示最高 74%。独立的大运算符上下限另排。<br>Limit ordinary side scripts relative to the visible parent height. 0.74 caps them at 74%. Stacked limits use separate sizing. |
+| `script_ink_max` | 上下标字高上限<br>script ink height cap | 0 | 按主字符实际笔迹高度限制普通上下标。0 关闭，0.74 表示最高 74%。独立的大运算符上下限另排。<br>Limit ordinary side scripts relative to the visible parent height. 0 disables the cap. 0.74 caps them at 74%. Stacked limits use separate sizing. |
 | `script_scale2` | 二级上下标大小<br>second-level script size | 0.82 | 上下标里面再套上下标时，相对上一级的大小。<br>Size of a script inside a script, relative to the level above. |
 | `sub_factor` | 下标相对上标<br>subscript factor | 1 | 下标比上标再大或再小的比例。1 表示一样大。<br>Subscripts relative to superscripts. 1 = the same size. |
 | `script_digit` | 上下标里的数字<br>digits in scripts | 0.84 | 上下标里的数字额外放大或缩小的比例。<br>Extra factor for digits in scripts. |
