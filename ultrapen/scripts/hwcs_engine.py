@@ -1741,15 +1741,15 @@ def text_parts(text):
     """Keep marks with their base and leave non-Han words intact."""
     for word in re.split(r'( +)', text):
         start = 0
-        han = False
+        single = False
         for i, ch in enumerate(word):
             if unicodedata.category(ch).startswith('M'):
                 continue
-            new = CS.is_han(ch)
-            if i and (han or new):
+            new = CS.is_cjk(ch)
+            if i and (single or new):
                 yield word[start:i]
                 start = i
-            han = new
+            single = new
         yield word[start:]
 
 
@@ -1760,6 +1760,8 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
     if color is None:
         color = C('body')
     segs = parse_inline(text)
+    cjk = any(CS.is_han(ch) or (CS.is_cjk_punct(ch) and ch not in '“”‘’') for ch in text)
+    opening = False
     chunks = []
     pending_gap = 0.0
     glue = False
@@ -1785,7 +1787,7 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
         bold = bold_all or (bold and mode == 'heavy')          # headings stay heavy
         col = scol if scol is not None else color
         if kind in ('text', 'code'):
-            parts = text_parts(content) if kind == 'text' else re.split(r'( +)', content)
+            parts = text_parts(content) if cjk and kind == 'text' else re.split(r'( +)', content)
             for part in parts:
                 if part == '':
                     continue
@@ -1797,15 +1799,18 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                 wb = word_box(part, size, bold, col)
                 if hl:
                     mark_hl(wb)
-                han = kind == 'text' and CS.is_han(part[0])
-                if glue and chunks and not han:
-                    chunks[-1][0] = hcat(chunks[-1][0], wb, 0.0)
+                first = part[0] if cjk and kind == 'text' else None
+                single = first is not None and CS.is_cjk(first)
+                # Join forbidden boundaries before fitting, even across markup.
+                if chunks and (opening or (single and first in CS.CLOSE) or (glue and not single)):
+                    chunks[-1][0] = hcat(chunks[-1][0], wb, pending_gap)
                 elif chunks:
-                    chunks.append([wb, clip_word_gap(chunks[-1][0], wb, pending_gap, size) if words and pending_gap else pending_gap])
+                    chunks.append([wb, clip_word_gap(chunks[-1][0], wb, pending_gap, size) if words and not single else pending_gap])
                 else:
                     chunks.append([wb, 0.0])
-                glue = not han
-                words = True
+                opening = single and first in CS.OPEN
+                glue = not single
+                words = not single
                 pending_gap = 0.0
         else:
             part_key(norm_word(content))
@@ -1816,12 +1821,13 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                     mark_hl(bx)
             for k, (bx, g) in enumerate(mc):
                 if k == 0:
-                    if glue and chunks:
-                        chunks[-1][0] = hcat(chunks[-1][0], bx, 0.03 * size)
+                    if (glue or opening) and chunks:
+                        chunks[-1][0] = hcat(chunks[-1][0], bx, pending_gap if opening else 0.03 * size)
                     else:
                         chunks.append([bx, pending_gap if chunks else 0.0])
                 else:
                     chunks.append([bx, g])
+            opening = False
             glue = True
             words = False
             pending_gap = 0.0

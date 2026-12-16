@@ -11,8 +11,19 @@ def is_han(ch):
             or 0x2F800 <= n <= 0x2FA1F or 0x30000 <= n <= 0x323AF)
 
 
+OPEN = '（《【「『“‘'
+CLOSE = '，。！？；：、）》】」』”’'
+
+
+CJK_PUNCT = OPEN + CLOSE
+
+
 def is_cjk_punct(ch):
-    return ch in '，。！？；：、）》】」』”’（《【「『“‘'
+    return ch in CJK_PUNCT
+
+
+def is_cjk(ch):
+    return is_han(ch) or is_cjk_punct(ch)
 
 
 LOWER = 'abcdefghijklmnopqrstuvwxyz'
