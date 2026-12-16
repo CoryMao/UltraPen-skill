@@ -117,21 +117,24 @@ def block_text(b):
     return None
 
 
-def font_library(chars, font=None, size=120):
+def font_library(chars, font=None, size=120, cjk_path=None):
     """in-memory library of printed glyphs: the formula prompts, and the dry run of a first template"""
     font = font or MT.default_font()
     F = ImageFont.truetype(font, size)
+    chars = dict.fromkeys(chars)
+    cjk = MT.cjk_font(chars, cjk_path)
+    wide = ImageFont.truetype(io.BytesIO(cjk.buffer), size) if cjk else None
 
     def draw(ch):
         im = Image.new('L', (size * 3, size * 3), 0)
-        ImageDraw.Draw(im).text((size // 2, size * 2), ch, fill=255, font=F, anchor='ls')
+        ImageDraw.Draw(im).text((size // 2, size * 2), ch, fill=255, font=wide if CS.is_cjk(ch) else F, anchor='ls')
         return np.asarray(im).astype(np.float32) / 255.0
     x = draw('x')
     rows = np.where(x.max(1) > 0.3)[0]
     ppu = float(rows.max() + 1 - rows.min())
     tofu = draw('')                        # what the font draws for a character it does not have
     lib = E.Lib(None, auto_synth=True)
-    for ch in dict.fromkeys(chars):
+    for ch in chars:
         if len(ch) != 1 or ch.isspace():          # (only single characters are glyphs)
             continue
         A = draw(ch)
@@ -439,6 +442,7 @@ def main():
                     help='no boxes, only the sentences and formulas (e.g. the glyphs come from a handwriting font)')
     ap.add_argument('--figures', action='append', default=[])
     ap.add_argument('--preview', action='store_true', help='also write OUT/preview*.png (dry-run layout)')
+    ap.add_argument('--cjk-font', help='local font for Chinese prompts and preview')
     ap.add_argument('--title', help='title printed on the template pages')
     ap.add_argument('--paper', help="paper the template is printed on, A4 or Letter (default: from the sheet's paper)")
     a = ap.parse_args()
@@ -467,7 +471,8 @@ def main():
 
     # 2. natural writing: sentences
     text_known = ev.get('word_space', {}).get('lines', 0) >= 3 and 'letter_space' in ev
-    flib = font_library(sorted(set(freq) | set(CS.BASE_SET) | set(a.extra) | set(''.join(MT.SENTENCES))))
+    flib = font_library(sorted(set(freq) | set(CS.BASE_SET) | set(a.extra) | set(''.join(MT.SENTENCES))),
+                        cjk_path=a.cjk_font)
     occ = math_occurrences(blocks)
     in_sheet = sheet_constructs(occ, flib)
     measured = {k for k, _, keys, _ in CONSTRUCTS if all(x in ev for x in keys)}
@@ -525,7 +530,7 @@ def main():
     npages, lay = 0, None
     if seq or sentences or formulas:
         lay, npages = MT.build(seq, pdf, template_id, f'{title} - handwriting template', natural=True,
-                               sentences=sentences, formulas=fdicts, tid=True)
+                               sentences=sentences, formulas=fdicts, tid=True, cjk_path=a.cjk_font)
     minutes = (len(seq) * SECONDS['box'] + len(sentences) * SECONDS['sentence'] +
                len(formulas) * SECONDS['formula']) / 60
     groups = Counter(CS.group(ch) for ch in freq)

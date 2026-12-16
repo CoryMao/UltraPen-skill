@@ -112,11 +112,32 @@ def default_font():
     return None
 
 
+def cjk_font(chars, path=None):
+    needed = sorted({ch for ch in chars if CS.is_cjk(ch)})
+    if not needed:
+        return None
+    font = fitz.Font(fontfile=path) if path else fitz.Font('china-s')
+    missing = [f'{ch} (U+{ord(ch):04X})' for ch in needed if not font.has_glyph(ord(ch))]
+    if missing:
+        raise SystemExit(f"{font.name} lacks {', '.join(missing)}. Supply a local --cjk-font.")
+    return font
+
+
+def prompt(pg, point, text, fn, size, gray, cjk):
+    color = (gray,) * 3
+    if any(map(CS.is_cjk, text)):
+        writer = fitz.TextWriter(pg.rect)
+        writer.append(point, text, font=cjk, fontsize=size)
+        writer.write_text(pg, color=color)
+    else:
+        pg.insert_text(point, text, fontname=fn, fontsize=size, color=color)
+
+
 def R(x, y, w, h):
     return fitz.Rect(x * MM, y * MM, (x + w) * MM, (y + h) * MM)
 
 
-def page_frame(doc, fontfile, page_no, npages, title, template_id, lines, title_y=23.2, line_y=27.6, tid=None):
+def page_frame(doc, fontfile, page_no, npages, title, template_id, lines, title_y=23.2, line_y=27.6, tid=None, cjk=None):
     pg = doc.new_page(width=PAGE_W * MM, height=PAGE_H * MM)
     if fontfile:
         pg.insert_font(fontname='dj', fontfile=fontfile)
@@ -135,8 +156,8 @@ def page_frame(doc, fontfile, page_no, npages, title, template_id, lines, title_
             pg.draw_rect(r, color=(0, 0, 0), fill=(0, 0, 0), width=0)
         else:
             pg.draw_rect(r, color=(0.55, 0.55, 0.55), width=0.4)
-    pg.insert_text(fitz.Point(20 * MM, title_y * MM), f'{title}  -  page {page_no}/{npages}  -  {template_id}',
-                   fontname=fn, fontsize=9, color=(0.2, 0.2, 0.2))
+    prompt(pg, fitz.Point(20 * MM, title_y * MM), f'{title}  -  page {page_no}/{npages}  -  {template_id}',
+           fn, 9, 0.2, cjk)
     for k, ln in enumerate(lines):
         pg.insert_text(fitz.Point(20 * MM, (line_y + 2.6 * k) * MM), ln, fontname=fn, fontsize=5.6,
                        color=(0.35, 0.35, 0.35))
@@ -204,9 +225,9 @@ def draw_example(pg, fn, fontfile, x_right, y_top):
                        color=(0.4, 0.4, 0.4))
 
 
-def build_cells(doc, fontfile, pchars, page_no, npages, template_id, title, tid=None):
+def build_cells(doc, fontfile, pchars, page_no, npages, template_id, title, tid=None, cjk=None):
     pg, fn = page_frame(doc, fontfile, page_no, npages, title, template_id, BOX_HELP, title_y=20.6, line_y=24.4,
-                        tid=tid)
+                        tid=tid, cjk=cjk)
     draw_example(pg, fn, fontfile, GRID_X0 + (NCOL - 1) * PITCH_X + 0.5 + AREA_W, 21.8)
     cells = []
     for k, ch in enumerate(pchars):
@@ -214,17 +235,19 @@ def build_cells(doc, fontfile, pchars, page_no, npages, template_id, title, tid=
         x0 = GRID_X0 + c * PITCH_X
         y0 = GRID_Y0 + r * PITCH_Y
         ax, ay = round(x0 + 0.5, 3), y0 + LABEL_H
-        pg.insert_text(fitz.Point((ax + 1.0) * MM, (y0 + 3.2) * MM), ch, fontname=fn, fontsize=8.5,
-                       color=(0.35, 0.35, 0.35))
+        prompt(pg, fitz.Point((ax + 1.0) * MM, (y0 + 3.2) * MM), ch, fn, 8.5, 0.35, cjk)
         hint = CS.HINTS.get(ch)
         if hint:
             pg.insert_text(fitz.Point((ax + 5.0) * MM, (y0 + 3.0) * MM), hint, fontname=fn, fontsize=4.3,
                            color=(0.55, 0.55, 0.55))
-        pg.draw_rect(R(ax, ay, AREA_W, AREA_H), color=(0.74, 0.74, 0.74), width=0.35)
+        height = AREA_W if CS.is_cjk(ch) else AREA_H
+        cells.append({'ch': ch, 'row': r, 'col': c, 'area_mm': [ax, ay, AREA_W, height]})
+        pg.draw_rect(R(ax, ay, AREA_W, height), color=(0.74, 0.74, 0.74), width=0.35)
+        if CS.is_cjk(ch):
+            continue
         for gy, col, w, dash in BOX_GUIDES:
             pg.draw_line(fitz.Point(ax * MM, (ay + gy) * MM), fitz.Point((ax + AREA_W) * MM, (ay + gy) * MM),
                          color=(col, col, col), width=w, dashes=dash)
-        cells.append({'ch': ch, 'row': r, 'col': c, 'area_mm': [ax, ay, AREA_W, AREA_H]})
     return {'page': page_no, 'kind': 'cells', 'cells': cells}
 
 
@@ -251,7 +274,7 @@ def ruled_line(pg, y_base):
 
 
 def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, items=None, tid=None, part=None,
-                  custom=False):
+                  custom=False, cjk=None):
     """one page of natural writing.  items: sentences (text) or formula dicts {'latex', 'mathtext'|'png'}"""
     if kind == 'text':
         if custom:
@@ -277,7 +300,7 @@ def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, item
         G = NAT_MATH
         items = [{'latex': a, 'mathtext': b} for a, b in FORMULAS] if items is None else items
     pg, fn = page_frame(doc, fontfile, page_no, npages, title, template_id, intro, title_y=20.6, line_y=24.4,
-                        tid=tid)
+                        tid=tid, cjk=cjk)
     lines = []
     y = 34.0
     pngs, mm_px = [], None
@@ -293,8 +316,7 @@ def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, item
                 pngs = []
     for k, it in enumerate(items):
         if kind == 'text':
-            pg.insert_text(fitz.Point((NAT_X0 + 1) * MM, (y + 3.3) * MM), f'{k + 1}.  {it}', fontname=fn, fontsize=9.5,
-                           color=(0.45, 0.45, 0.45))
+            prompt(pg, fitz.Point((NAT_X0 + 1) * MM, (y + 3.3) * MM), f'{k + 1}.  {it}', fn, 9.5, 0.45, cjk)
         else:
             pg.insert_text(fitz.Point((NAT_X0 + 1) * MM, (y + 4.6) * MM), f'{k + 1}.', fontname=fn, fontsize=9.5,
                            color=(0.45, 0.45, 0.45))
@@ -319,7 +341,7 @@ def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, item
 
 
 def build(chars, out_pdf, template_id, title, natural=True, sentences=None, formulas=None, tid=False,
-          natural_pdf=None, paper=None):
+          natural_pdf=None, paper=None, cjk_path=None):
     """chars: box characters in page order (repeats allowed).
     natural: add natural-writing pages; sentences / formulas: the lines to write (None = the built-in sets,
     [] = no page of that kind).  formulas: dicts {'latex': engine LaTeX, 'mathtext': matplotlib prompt} or
@@ -328,6 +350,7 @@ def build(chars, out_pdf, template_id, title, natural=True, sentences=None, form
     paper: 'A4' or 'Letter' (see set_paper; default: the paper set last, A4 at first)."""
     if paper:
         set_paper(paper)
+    cjk = cjk_font(''.join(chars) + title + ''.join(sentences or []), cjk_path)
     fontfile = default_font()
     doc = fitz.open()
     per_page = NCOL * NROW
@@ -356,12 +379,12 @@ def build(chars, out_pdf, template_id, title, natural=True, sentences=None, form
     if bits:
         layout['tid'] = {'x_mm': TID_X, 'y_mm': CODE_Y, 'size_mm': CODE_S, 'bits': bits}
     for pi, pchars in enumerate(pages):
-        layout['pages'].append(build_cells(doc, fontfile, pchars, pi + 1, npages, template_id, title, tid=bits))
+        layout['pages'].append(build_cells(doc, fontfile, pchars, pi + 1, npages, template_id, title, tid=bits, cjk=cjk))
     for k, entry in enumerate(nat):
         kind, items = entry[0], entry[1]
         part = entry[2] if len(entry) > 2 else None
         layout['pages'].append(build_natural(doc, fontfile, len(pages) + k + 1, npages, template_id, title, kind,
-                                             items, tid=bits, part=part, custom=custom))
+                                             items, tid=bits, part=part, custom=custom, cjk=cjk))
     try:
         doc.subset_fonts()
     except Exception:

@@ -115,9 +115,16 @@ punctuation); 10 sentences and up to 8 formulas come from the sheet.
 - `--preview` writes `hwcs/template/preview*.png` (the sheet typeset with the library, or printed
   glyphs on a first template): view it for layout problems; the look is not final.
 
+For Chinese sheets, `start` and `plan` use PyMuPDF's offline Droid Sans Fallback for
+prompts and the printed preview. If planning lists missing code points, pass
+`--cjk-font PATH` to the same command with a local font covering the listed characters.
+The ruled sentences still calibrate Latin spacing. Chinese characters come from the boxes.
+
 Send `hwcs/template/template.pdf` with the page count, the writing time and these instructions:
 - Box pages: one character per box, placed like the small example at the top of each page. Every
-  character sits on the solid line; small letters (a c e m n o ...) reach the dashed line;
+  **square** is for a Chinese character or punctuation mark. Keep its natural position
+  and margins inside the square, including the blank space around punctuation.
+  In the ruled boxes each character sits on the solid line; small letters (a c e m n o ...) reach the dashed line;
   capitals, digits and b d f h k l t reach about the top dotted line; the tails of g j p q y go
   below the solid line, toward the bottom dotted line. The lines are guides (the engine keeps the
   writer's own proportions), but a tail written above the solid line makes that letter float.

@@ -65,7 +65,9 @@ def group(ch):
         return 'upper case'
     if ch in DIGITS:
         return 'digits'
-    if ch in PUNCT_FREQ or ch in PUNCT_RARE:
+    if is_han(ch):
+        return 'Han'
+    if ch in PUNCT_FREQ or ch in PUNCT_RARE or is_cjk_punct(ch):
         return 'punctuation'
     if ch in GREEK_LOWER or ch in GREEK_UPPER:
         return 'Greek'

@@ -200,6 +200,8 @@ def cmd_plan(a, st):
         args += ['--library', st['library']]
     if getattr(a, 'preview', False):
         args.append('--preview')
+    if a.cjk_font:
+        args += ['--cjk-font', a.cjk_font]
     out, dt = run(args)
     plan = json.load(open(os.path.join(out_dir, 'plan.json'), encoding='utf-8'))
     if plan.get('layout'):
@@ -635,7 +637,9 @@ def main():
     p.add_argument('--figures', choices=('original', 'hand'),
                    help="the user's answer: figures pasted as they are, or drawn by hand in their pen")
     p.add_argument('--preview', action='store_true', help='also write template/preview*.png (dry-run layout)')
+    p.add_argument('--cjk-font')
     p = sp.add_parser('plan')
+    p.add_argument('--cjk-font')
     p.add_argument('--preview', action='store_true')
     p = sp.add_parser('ingest')
     p.add_argument('files', nargs='+')

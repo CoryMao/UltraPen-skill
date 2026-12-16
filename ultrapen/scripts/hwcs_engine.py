@@ -471,8 +471,9 @@ class Box:
         self.tall = self.tall or other.tall
 
 
-def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None, jit=1.0):
-    ch = CHAR_MAP.get(ch, ch)
+def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None, jit=1.0, exact=False):
+    if not exact:
+        ch = CHAR_MAP.get(ch, ch)
     if ch == ' ':
         return Box(0.55 * size)
     if ls is None:
@@ -1679,7 +1680,7 @@ def find_close(s, start):
     return -1
 
 
-def word_box(word, size, bold, color):
+def word_box(word, size, bold, color, exact=False):
     """a word: its letters share an offset, a shear and a size.  The offset is the word's own share of the word-level
     wobble; the rest is the line's smooth drift (line_drift), so the two together keep word_dy"""
     box = Box(0.0, 0.0, 0.0)
@@ -1687,7 +1688,7 @@ def word_box(word, size, bold, color):
     wsh = rn(HAND['word_shear'])
     wsize = 1 + rn(HAND['word_size'])
     for ch in word:
-        g = glyph_box(ch, size * wsize, bold, False, color)
+        g = glyph_box(ch, size * wsize, bold, False, color, exact=exact)
         for it in g.items:
             it['sh'] += wsh
         box.add(g, box.w, wdy)
@@ -1746,6 +1747,8 @@ def text_parts(text):
             if unicodedata.category(ch).startswith('M'):
                 continue
             new = CS.is_cjk(ch)
+            if ch == '’' and i and i + 1 < len(word) and word[i - 1].isascii() and word[i + 1].isascii():
+                new = False
             if i and (single or new):
                 yield word[start:i]
                 start = i
@@ -1760,7 +1763,7 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
     if color is None:
         color = C('body')
     segs = parse_inline(text)
-    cjk = any(CS.is_han(ch) or (CS.is_cjk_punct(ch) and ch not in '“”‘’') for ch in text)
+    cjk = not text.isascii() and any(CS.is_cjk(ch) and ch not in '“”‘’' for ch in text)
     opening = False
     chunks = []
     pending_gap = 0.0
@@ -1796,11 +1799,11 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                     glue = False
                     continue
                 part_key(norm_word(part))
-                wb = word_box(part, size, bold, col)
-                if hl:
-                    mark_hl(wb)
                 first = part[0] if cjk and kind == 'text' else None
                 single = first is not None and CS.is_cjk(first)
+                wb = word_box(part, size, bold, col, exact=single)
+                if hl:
+                    mark_hl(wb)
                 # Join forbidden boundaries before fitting, even across markup.
                 if chunks and (opening or (single and first in CS.CLOSE) or (glue and not single)):
                     chunks[-1][0] = hcat(chunks[-1][0], wb, pending_gap)

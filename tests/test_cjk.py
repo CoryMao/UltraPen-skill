@@ -37,7 +37,7 @@ def test_mixed():
     for s in ('他说：“用 Python 计算，准确率为 95.8%。”', '甲《「乙」》丙！！丁', '中**（**文[[red|。）]]测试'):
         plain = ''.join(t for _, t, _, _ in E.parse_inline(s))
         from unittest.mock import patch
-        def box(word, *args):
+        def box(word, *args, exact=False):
             b = E.Box(len(word))
             b.items = [dict(k='s', pts=[], x=0, y=0, text=word)]
             return b
@@ -53,6 +53,7 @@ def test_mixed():
                     assert any(token in row for row in rows)
     assert all(g == 0 for _, g in E.para_chunks('中Python文'))
     assert sum(g > 0 for _, g in E.para_chunks('中 Python 文')) == 2
+    assert len(E.para_chunks('中don’t文')) == 3
     math = E.para_chunks('$f(x)=x^2$')
     mixed = E.para_chunks('求函数 $f(x)=x^2$ 的值。')
     assert len(mixed) == 5 + len(math)
@@ -60,7 +61,71 @@ def test_mixed():
 
 
 
+SAMPLE = '一、二川小口国森赢，。繁體'
+MIX = '他说：“用 Python 计算，准确率为 95.8%。” 求函数 $f(x)=x^2$ 的值。'
+SCRIPTS = Path(E.__file__).parent
+
+
+def plan(root, paper, text):
+    import json
+    import subprocess
+    import pymupdf as fitz
+    out = root / paper
+    source = root / 'sheet.md'
+    source.write_text(text, encoding='utf8')
+    subprocess.run([sys.executable, SCRIPTS / 'plan_template.py', '--content', source, '--paper', paper,
+                    '--title', '中文', '--out', out, '--effort', 'quick', '--preview', '--sentences', '1'],
+                   check=True, stdout=subprocess.DEVNULL)
+    data = json.loads((out / 'plan.json').read_text('utf8'))
+    layout = json.loads((out / 'template_layout.json').read_text('utf8'))
+    if '“' in text:
+        assert set('“”') <= set(data['inventory']['characters'])
+    assert set(SAMPLE) <= set(data['inventory']['characters'])
+    assert not data['dry_run']['no_glyph']
+    assert layout['tid'] and layout['markers_mm']
+    with fitz.open(out / 'template.pdf') as doc:
+        labels = {}
+        for pg in layout['pages']:
+            page = doc[pg['page'] - 1]
+            seen = set()
+            for cell in pg.get('cells', []):
+                x, y, w, h = cell['area_mm']
+                assert (x, y) not in seen
+                seen.add((x, y))
+                assert x > 10 and y > 20 and x+w < layout['page_mm'][0]-10 and y+h < layout['page_mm'][1]-10
+                ch = cell['ch']
+                if not CS.is_cjk(ch):
+                    assert h > w
+                    continue
+                assert w == h
+                def pixels(rect):
+                    clip = fitz.Rect(*(v * 72 / 25.4 for v in rect))
+                    return page.get_pixmap(clip=clip, dpi=300, colorspace=fitz.csGRAY).samples
+                label = pixels((x, y-4, x+6, y))
+                assert min(label) < 160, ch
+                labels[ch] = label
+                assert min(pixels((x+1, y+1, x+w-1, y+h-1))) == 255
+        assert len(set(labels.values())) == len(labels)
+    return layout
+
+
+def test_templates(root):
+    import plan_template as PT
+    for paper, text in [('A4', SAMPLE + LONG), ('Letter', SAMPLE + MIX)]:
+        plan(root, paper, text)
+    try:
+        PT.font_library('中𠀀㐀')
+    except SystemExit as e:
+        assert all(s in str(e) for s in ('𠀀', 'U+20000', '㐀', 'U+3400'))
+    else:
+        raise AssertionError('Missing glyphs accepted')
+
+
+
 if __name__ == '__main__':
     test_wrap()
     test_mixed()
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        test_templates(Path(tmp))
     print('PASS')
