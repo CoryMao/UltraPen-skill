@@ -13,6 +13,9 @@ and, per kind of character, pulls the odd ones toward what the writer usually do
       the height is pulled the same way, then the letter is moved so its top is at the writer's x-height
       (a tail written above the solid line is moved down)
 
+  CJK cells
+      keep the full square, including punctuation bearings. Only manual adjustments apply.
+
 Only index.json changes ('base' and 'ppu' of a variant; the originals are kept as 'base0' / 'ppu0', and
 normalize(..., off=True) puts them back and keeps it off for that library).  Manual corrections ('adj': {'up', 'scale'}, libtool.py adjust)
 are applied on top and survive a new normalize().  align_sheet() draws the review image the agent looks at:
@@ -23,6 +26,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import hwcs_lib as HL
+import hwcs_charset as CS
 
 XH = set('acemnorsuvwxz') | set('αεικνοστυω')
 ASC = set('bdhklt') | set('δθλ')
@@ -40,6 +44,8 @@ MIN_CHANGE = 0.03
 
 
 def kind_of(ch):
+    if CS.is_cjk(ch):
+        return 'CJK cells'
     for name, s in KINDS:
         if ch in s:
             return name
@@ -104,7 +110,7 @@ def normalize(libdir, idx=None, off=None, save=True, log=None):
     # 1. baselines of the letters that sit on it: the ink bottom is the baseline
     for row in rows:
         g, k, bot, top, base, ppu, r = row
-        if k != 'letters with tails' and 0.02 < abs(bot) < 0.9:
+        if k not in ('letters with tails', 'CJK cells') and 0.02 < abs(bot) < 0.9:
             base = float(r[1])
             row[2], row[3], row[4] = 0.0, (base - r[0]) / ppu, base
     on = [row for row in rows if row[0].get('on', True)]
@@ -212,6 +218,8 @@ def align_sheet(libdir, out_png, U=34, per_row=16):
     cache = {}
     tops = {}
     for k, gs in lib_kinds.items():
+        if k == 'CJK cells':
+            continue
         hs = []
         for g in gs:
             r = _ink_rows(libdir, g, cache)
@@ -222,7 +230,7 @@ def align_sheet(libdir, out_png, U=34, per_row=16):
     cw, rh, head = int(1.9 * U), int(3.9 * U), int(0.9 * U)
     W = cw * per_row + 20
     blocks = []
-    for name, _ in KINDS:
+    for name, _ in KINDS + [('CJK cells', None)]:
         gs = sorted(lib_kinds.get(name, []), key=lambda g: (HL.sort_chars_key(g['ch']), g['id']))
         if gs:
             blocks.append((name, gs))
@@ -244,8 +252,8 @@ def align_sheet(libdir, out_png, U=34, per_row=16):
         d = ImageDraw.Draw(im)
         y = 0
         for name, gs in blocks:
-            d.text((8, y + 6), f'{name} - green line: their usual height ({tops.get(name) or 0:.2f} x-heights)',
-                   fill=(60, 60, 60), font=f_mid)
+            label = f'{name} - green line: their usual height ({tops[name]:.2f} x-heights)' if tops.get(name) else name
+            d.text((8, y + 6), label, fill=(60, 60, 60), font=f_mid)
             y += head
             for k, g in enumerate(gs):
                 r, c = divmod(k, per_row)

@@ -179,6 +179,11 @@ def identify(n, quad, layouts):
     return None, None, seen_tid
 
 
+def square_cell(cell):
+    _, _, w, h = cell['area_mm']
+    return w == h and CS.is_cjk(cell['ch'])
+
+
 def cell_glyph(c, cell, layout):
     ax, ay, aw, ah = cell['area_mm']
     inset = 0.5
@@ -202,6 +207,15 @@ def cell_glyph(c, cell, layout):
         return None
     mask = cv2.dilate(keep, np.ones((5, 5), np.uint8))
     alpha = np.clip((0.94 - n) / 0.8, 0, 1) * mask
+    ys, xs = np.where(alpha > 0.25)
+    touches = ys.min() <= 1 or xs.min() <= 1 or ys.max() >= hh - 2 or xs.max() >= ww - 2
+    if square_cell(cell):
+        # Restore the inset as blank margins so the cell, not the ink, defines the body.
+        side = round(aw * PX)
+        square = np.zeros((side, side), np.float32)
+        x, y = x0 - round(ax * PX), y0 - round(ay * PX)
+        square[y:y + hh, x:x + ww] = alpha
+        return square, side * CS.CELL_TOP / CS.CELL_SIZE, bool(touches)
     # erase faint printed guide lines next to the ink
     g = layout['guides_mm']
     for key in ('asc', 'xh', 'base', 'desc'):
@@ -211,8 +225,6 @@ def cell_glyph(c, cell, layout):
                 row = alpha[rr]
                 row[n[rr] > 0.5] = 0
     base_row = (ay + g['base']) * PX - y0
-    ys, xs = np.where(alpha > 0.25)
-    touches = ys.min() <= 1 or xs.min() <= 1 or ys.max() >= hh - 2 or xs.max() >= ww - 2
     return alpha, float(base_row), bool(touches)
 
 
@@ -327,7 +339,9 @@ def main():
             base = float(bottom)
         note = f"{L.get('template_id', 'template')} p{page_no} r{cell['row'] + 1} c{cell['col'] + 1}"
         old = earlier.pop(note, None)
-        gid = W.add(ch, A, base, ppu, 'T', note=note, on=old.get('on', True) if old else True)
+        square = square_cell(cell)
+        units = A.shape[0] / CS.CELL_SIZE if square else ppu
+        gid = W.add(ch, A, base, units, 'T', note=note, on=old.get('on', True) if old else True, square=square)
         if gid and old:                          # the same box read again: the user's choices for it stay
             for k in ('ok', 'w', 'mw'):
                 if k in old:

@@ -8,12 +8,14 @@ All tuning lessons from earlier runs are built in (optical spacing, padded rotat
 minimum parenthesis height, minimum minus width, script sizes) - see references/pitfalls.md.
 """
 import hashlib, json, math, os, re, sys, zlib
+import unicodedata
 import numpy as np
 import cv2
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import hwcs_charset as CS
 
 RNG = np.random.default_rng(1)
 TRUNC = 2.0      # every rn() draw is clipped at this many standard deviations (docs/how-it-works.md, "Realism")
@@ -224,13 +226,14 @@ def ink_extent(A, base, ppu):
     return 0.0, A.shape[1] / ppu
 
 
-def make_var(ch, A, base, ppu, src='?', gid=''):
+def make_var(ch, A, base, ppu, src='?', gid='', square=False):
     v = Var()
     v.ch, v.A, v.base, v.ppu, v.src, v.id = ch, A.astype(np.float32), float(base), float(ppu), src, gid
     v.w = A.shape[1] / v.ppu
     v.top = v.base / v.ppu
     v.dep = (A.shape[0] - v.base) / v.ppu
-    v.cl, v.cr = optical_extent(v.A, v.base, v.ppu, ch)
+    v.square = square
+    v.cl, v.cr = (0.0, v.w) if square else optical_extent(v.A, v.base, v.ppu, ch)
     v.il, v.ir = ink_extent(v.A, v.base, v.ppu)
     v.ppu_src = v.ppu              # px per x-height as the writer wrote it (before alignment rescaled it)
     v.cache = {}
@@ -261,7 +264,8 @@ class Lib:
                 if not e.get('on', True) or e.get('src') in skip_src:
                     continue
                 A = load_alpha_png(os.path.join(libdir, e['file']))
-                v = make_var(e['ch'], A, e['base'], e['ppu'], e.get('src', '?'), e.get('id', ''))
+                v = make_var(e['ch'], A, e['base'], e['ppu'], e.get('src', '?'), e.get('id', ''),
+                             square=e.get('square', False))
                 v.ppu_src = float(e.get('ppu0', e['ppu']))
                 self._add(v, e.get('w', 1.0), e.get('mw'))
         self._finalize()
@@ -384,7 +388,7 @@ def gap_stats(lib):
         if not ch.isalnum():
             continue
         for v, w in zip(vs, lib.w[ch]):
-            if w > 0:
+            if w > 0 and not v.square:
                 R.append(v.w - v.ir)
                 L.append(v.il)
     if len(R) < 4:
@@ -469,8 +473,9 @@ class Box:
         self.tall = self.tall or other.tall
 
 
-def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None, jit=1.0):
-    ch = CHAR_MAP.get(ch, ch)
+def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None, jit=1.0, exact=False):
+    if not exact:
+        ch = CHAR_MAP.get(ch, ch)
     if ch == ' ':
         return Box(0.55 * size)
     if ls is None:
@@ -480,10 +485,12 @@ def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None
         return Box(0.6 * size, 1.0 * size, 0)
     H = HAND
     s = size * (1 + rn(H['jit_size'] * jit))
-    sx = H['width_scale'] * (1 + rn(H['jit_width'] * jit))
-    it = dict(k='g', v=v, x=0.02 * size - v.cl * s * sx, y=rn(H['jit_y'] * jit) * size, s=s, sx=sx, sy=1.0,
+    sx = 1.0 if v.square else H['width_scale'] * (1 + rn(H['jit_width'] * jit))
+    left = 0.0 if v.square else 0.02 * size
+    it = dict(k='g', v=v, x=left - v.cl * s * sx, y=rn(H['jit_y'] * jit) * size, s=s, sx=sx, sy=1.0,
               rot=rn(H['jit_rot'] * jit), sh=H['slant'] + rn(H['jit_shear'] * jit), bold=bold, color=color)
-    b = Box((v.cr - v.cl) * s * sx + (ls + rn(H['jit_space'] * jit)) * size + 0.02 * size, v.top * s, v.dep * s)
+    gap = 0.0 if v.square else (ls + rn(H['jit_space'] * jit)) * size
+    b = Box((v.cr - v.cl) * s * sx + gap + left, v.top * s, v.dep * s)
     b.items.append(it)
     return b
 
@@ -1677,7 +1684,7 @@ def find_close(s, start):
     return -1
 
 
-def word_box(word, size, bold, color):
+def word_box(word, size, bold, color, exact=False):
     """a word: its letters share an offset, a shear and a size.  The offset is the word's own share of the word-level
     wobble; the rest is the line's smooth drift (line_drift), so the two together keep word_dy"""
     box = Box(0.0, 0.0, 0.0)
@@ -1685,7 +1692,7 @@ def word_box(word, size, bold, color):
     wsh = rn(HAND['word_shear'])
     wsize = 1 + rn(HAND['word_size'])
     for ch in word:
-        g = glyph_box(ch, size * wsize, bold, False, color)
+        g = glyph_box(ch, size * wsize, bold, False, color, exact=exact)
         for it in g.items:
             it['sh'] += wsh
         box.add(g, box.w, wdy)
@@ -1735,6 +1742,24 @@ def mark_hl(box):
     return box
 
 
+def text_parts(text):
+    """Keep marks with their base and leave non-Han words intact."""
+    for word in re.split(r'( +)', text):
+        start = 0
+        single = False
+        for i, ch in enumerate(word):
+            if unicodedata.category(ch).startswith('M'):
+                continue
+            new = CS.is_cjk(ch)
+            if ch == '’' and i and i + 1 < len(word) and word[i - 1].isascii() and word[i + 1].isascii():
+                new = False
+            if i and (single or new):
+                yield word[start:i]
+                start = i
+            single = new
+        yield word[start:]
+
+
 def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None):
     """break text into unbreakable chunks with pre-gaps.
     key (seed, block id, salt): reseed for every part (space, word, inline formula) from key + (part index, word
@@ -1742,6 +1767,8 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
     if color is None:
         color = C('body')
     segs = parse_inline(text)
+    cjk = not text.isascii() and any(CS.is_cjk(ch) and ch not in '“”‘’' for ch in text)
+    opening = False
     chunks = []
     pending_gap = 0.0
     glue = False
@@ -1767,7 +1794,7 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
         bold = bold_all or (bold and mode == 'heavy')          # headings stay heavy
         col = scol if scol is not None else color
         if kind in ('text', 'code'):
-            parts = re.split(r'( +)', content)
+            parts = text_parts(content) if cjk and kind == 'text' else re.split(r'( +)', content)
             for part in parts:
                 if part == '':
                     continue
@@ -1776,17 +1803,21 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                     glue = False
                     continue
                 part_key(norm_word(part))
-                wb = word_box(part, size, bold, col)
+                first = part[0] if cjk and kind == 'text' else None
+                single = first is not None and CS.is_cjk(first)
+                wb = word_box(part, size, bold, col, exact=single)
                 if hl:
                     mark_hl(wb)
-                if glue and chunks:
-                    chunks[-1][0] = hcat(chunks[-1][0], wb, 0.0)
+                # Join forbidden boundaries before fitting, even across markup.
+                if chunks and (opening or (single and first in CS.CLOSE) or (glue and not single)):
+                    chunks[-1][0] = hcat(chunks[-1][0], wb, pending_gap)
                 elif chunks:
-                    chunks.append([wb, clip_word_gap(chunks[-1][0], wb, pending_gap, size) if words else pending_gap])
+                    chunks.append([wb, clip_word_gap(chunks[-1][0], wb, pending_gap, size) if words and not single else pending_gap])
                 else:
                     chunks.append([wb, 0.0])
-                glue = True
-                words = True
+                opening = single and first in CS.OPEN
+                glue = not single
+                words = not single
                 pending_gap = 0.0
         else:
             part_key(norm_word(content))
@@ -1797,12 +1828,13 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                     mark_hl(bx)
             for k, (bx, g) in enumerate(mc):
                 if k == 0:
-                    if glue and chunks:
-                        chunks[-1][0] = hcat(chunks[-1][0], bx, 0.03 * size)
+                    if (glue or opening) and chunks:
+                        chunks[-1][0] = hcat(chunks[-1][0], bx, pending_gap if opening else 0.03 * size)
                     else:
                         chunks.append([bx, pending_gap if chunks else 0.0])
                 else:
                     chunks.append([bx, g])
+            opening = False
             glue = True
             words = False
             pending_gap = 0.0

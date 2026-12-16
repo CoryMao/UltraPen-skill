@@ -3,6 +3,30 @@
 The template asks for every glyph the engine can typeset.  Frequent glyphs get several copies
 (spread over different pages so the copies come out naturally different, not traced)."""
 
+
+def is_han(ch):
+    """Unified ideographs, extensions A through I and compatibility ideographs."""
+    n = ord(ch)
+    return (0x3400 <= n <= 0x4DBF or 0x4E00 <= n <= 0x9FFF or 0xF900 <= n <= 0xFAFF
+            or 0x20000 <= n <= 0x2A6DF or 0x2A700 <= n <= 0x2EE5F
+            or 0x2F800 <= n <= 0x2FA1F or 0x30000 <= n <= 0x323AF)
+
+
+# Square body in x-heights, slightly taller than a capital, with room below the baseline.
+CELL_SIZE, CELL_TOP = 1.8, 1.6
+OPEN = '（《【「『“‘'
+CLOSE = '，。！？；：、）》】」』”’'
+CJK_PUNCT = OPEN + CLOSE
+
+
+def is_cjk_punct(ch):
+    return ch in CJK_PUNCT
+
+
+def is_cjk(ch):
+    return is_han(ch) or is_cjk_punct(ch)
+
+
 LOWER = 'abcdefghijklmnopqrstuvwxyz'
 UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 DIGITS = '0123456789'
@@ -42,7 +66,9 @@ def group(ch):
         return 'upper case'
     if ch in DIGITS:
         return 'digits'
-    if ch in PUNCT_FREQ or ch in PUNCT_RARE:
+    if is_han(ch):
+        return 'Han'
+    if ch in PUNCT_FREQ or ch in PUNCT_RARE or is_cjk_punct(ch):
         return 'punctuation'
     if ch in GREEK_LOWER or ch in GREEK_UPPER:
         return 'Greek'
