@@ -3,6 +3,18 @@
 The template asks for every glyph the engine can typeset.  Frequent glyphs get several copies
 (spread over different pages so the copies come out naturally different, not traced)."""
 
+def is_han(ch):
+    """Unified ideographs, extensions A through I and compatibility ideographs."""
+    n = ord(ch)
+    return (0x3400 <= n <= 0x4DBF or 0x4E00 <= n <= 0x9FFF or 0xF900 <= n <= 0xFAFF
+            or 0x20000 <= n <= 0x2A6DF or 0x2A700 <= n <= 0x2EE5F
+            or 0x2F800 <= n <= 0x2FA1F or 0x30000 <= n <= 0x323AF)
+
+
+def is_cjk_punct(ch):
+    return ch in '，。！？；：、）》】」』”’（《【「『“‘'
+
+
 LOWER = 'abcdefghijklmnopqrstuvwxyz'
 UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 DIGITS = '0123456789'

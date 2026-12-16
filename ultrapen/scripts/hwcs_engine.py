@@ -8,12 +8,14 @@ All tuning lessons from earlier runs are built in (optical spacing, padded rotat
 minimum parenthesis height, minimum minus width, script sizes) - see references/pitfalls.md.
 """
 import hashlib, json, math, os, re, sys, zlib
+import unicodedata
 import numpy as np
 import cv2
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import hwcs_charset as CS
 
 RNG = np.random.default_rng(1)
 TRUNC = 2.0      # every rn() draw is clipped at this many standard deviations (docs/how-it-works.md, "Realism")
@@ -1735,6 +1737,22 @@ def mark_hl(box):
     return box
 
 
+def text_parts(text):
+    """Keep marks with their base and leave non-Han words intact."""
+    for word in re.split(r'( +)', text):
+        start = 0
+        han = False
+        for i, ch in enumerate(word):
+            if unicodedata.category(ch).startswith('M'):
+                continue
+            new = CS.is_han(ch)
+            if i and (han or new):
+                yield word[start:i]
+                start = i
+            han = new
+        yield word[start:]
+
+
 def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None):
     """break text into unbreakable chunks with pre-gaps.
     key (seed, block id, salt): reseed for every part (space, word, inline formula) from key + (part index, word
@@ -1767,7 +1785,7 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
         bold = bold_all or (bold and mode == 'heavy')          # headings stay heavy
         col = scol if scol is not None else color
         if kind in ('text', 'code'):
-            parts = re.split(r'( +)', content)
+            parts = text_parts(content) if kind == 'text' else re.split(r'( +)', content)
             for part in parts:
                 if part == '':
                     continue
@@ -1779,13 +1797,14 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                 wb = word_box(part, size, bold, col)
                 if hl:
                     mark_hl(wb)
-                if glue and chunks:
+                han = kind == 'text' and CS.is_han(part[0])
+                if glue and chunks and not han:
                     chunks[-1][0] = hcat(chunks[-1][0], wb, 0.0)
                 elif chunks:
-                    chunks.append([wb, clip_word_gap(chunks[-1][0], wb, pending_gap, size) if words else pending_gap])
+                    chunks.append([wb, clip_word_gap(chunks[-1][0], wb, pending_gap, size) if words and pending_gap else pending_gap])
                 else:
                     chunks.append([wb, 0.0])
-                glue = True
+                glue = not han
                 words = True
                 pending_gap = 0.0
         else:
