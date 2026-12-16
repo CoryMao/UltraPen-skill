@@ -123,11 +123,11 @@ def font_library(chars, font=None, size=120, cjk_path=None):
     F = ImageFont.truetype(font, size)
     chars = dict.fromkeys(chars)
     cjk = MT.cjk_font(chars, cjk_path)
-    wide = ImageFont.truetype(io.BytesIO(cjk.buffer), size) if cjk else None
+    wide = ImageFont.truetype(io.BytesIO(cjk.buffer), round(0.85 * size)) if cjk else None
 
     def draw(ch):
         im = Image.new('L', (size * 3, size * 3), 0)
-        ImageDraw.Draw(im).text((size // 2, size * 2), ch, fill=255, font=wide if CS.is_cjk(ch) else F, anchor='ls')
+        ImageDraw.Draw(im).text((size // 2, size * 2), ch, fill=255, font=F, anchor='ls')
         return np.asarray(im).astype(np.float32) / 255.0
     x = draw('x')
     rows = np.where(x.max(1) > 0.3)[0]
@@ -136,6 +136,13 @@ def font_library(chars, font=None, size=120, cjk_path=None):
     lib = E.Lib(None, auto_synth=True)
     for ch in chars:
         if len(ch) != 1 or ch.isspace():          # (only single characters are glyphs)
+            continue
+        if CS.is_cjk(ch):
+            im = Image.new('L', (size, size))
+            ImageDraw.Draw(im).text((size // 2, size // 2), ch, fill=255, font=wide, anchor='mm')
+            A = np.asarray(im, np.float32) / 255
+            units = size / CS.CELL_SIZE
+            lib._add(E.make_var(ch, A, CS.CELL_TOP * units, units, 'O', f'font-{ord(ch):x}', square=True), 1.0)
             continue
         A = draw(ch)
         if A.max() < 0.3 or np.array_equal(A, tofu):

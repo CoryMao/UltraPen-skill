@@ -226,13 +226,14 @@ def ink_extent(A, base, ppu):
     return 0.0, A.shape[1] / ppu
 
 
-def make_var(ch, A, base, ppu, src='?', gid=''):
+def make_var(ch, A, base, ppu, src='?', gid='', square=False):
     v = Var()
     v.ch, v.A, v.base, v.ppu, v.src, v.id = ch, A.astype(np.float32), float(base), float(ppu), src, gid
     v.w = A.shape[1] / v.ppu
     v.top = v.base / v.ppu
     v.dep = (A.shape[0] - v.base) / v.ppu
-    v.cl, v.cr = optical_extent(v.A, v.base, v.ppu, ch)
+    v.square = square
+    v.cl, v.cr = (0.0, v.w) if square else optical_extent(v.A, v.base, v.ppu, ch)
     v.il, v.ir = ink_extent(v.A, v.base, v.ppu)
     v.ppu_src = v.ppu              # px per x-height as the writer wrote it (before alignment rescaled it)
     v.cache = {}
@@ -263,7 +264,8 @@ class Lib:
                 if not e.get('on', True) or e.get('src') in skip_src:
                     continue
                 A = load_alpha_png(os.path.join(libdir, e['file']))
-                v = make_var(e['ch'], A, e['base'], e['ppu'], e.get('src', '?'), e.get('id', ''))
+                v = make_var(e['ch'], A, e['base'], e['ppu'], e.get('src', '?'), e.get('id', ''),
+                             square=e.get('square', False))
                 v.ppu_src = float(e.get('ppu0', e['ppu']))
                 self._add(v, e.get('w', 1.0), e.get('mw'))
         self._finalize()
@@ -386,7 +388,7 @@ def gap_stats(lib):
         if not ch.isalnum():
             continue
         for v, w in zip(vs, lib.w[ch]):
-            if w > 0:
+            if w > 0 and not v.square:
                 R.append(v.w - v.ir)
                 L.append(v.il)
     if len(R) < 4:
@@ -483,10 +485,12 @@ def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None
         return Box(0.6 * size, 1.0 * size, 0)
     H = HAND
     s = size * (1 + rn(H['jit_size'] * jit))
-    sx = H['width_scale'] * (1 + rn(H['jit_width'] * jit))
-    it = dict(k='g', v=v, x=0.02 * size - v.cl * s * sx, y=rn(H['jit_y'] * jit) * size, s=s, sx=sx, sy=1.0,
+    sx = 1.0 if v.square else H['width_scale'] * (1 + rn(H['jit_width'] * jit))
+    left = 0.0 if v.square else 0.02 * size
+    it = dict(k='g', v=v, x=left - v.cl * s * sx, y=rn(H['jit_y'] * jit) * size, s=s, sx=sx, sy=1.0,
               rot=rn(H['jit_rot'] * jit), sh=H['slant'] + rn(H['jit_shear'] * jit), bold=bold, color=color)
-    b = Box((v.cr - v.cl) * s * sx + (ls + rn(H['jit_space'] * jit)) * size + 0.02 * size, v.top * s, v.dep * s)
+    gap = 0.0 if v.square else (ls + rn(H['jit_space'] * jit)) * size
+    b = Box((v.cr - v.cl) * s * sx + gap + left, v.top * s, v.dep * s)
     b.items.append(it)
     return b
 

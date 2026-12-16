@@ -5,10 +5,11 @@ index.json: {"version":1, "name":..., "glyphs":[{"id","ch","file","base","ppu","
   base: baseline row in the PNG (px from top), ppu: pixels per x-height, w: pick weight, mw: math-mode weight,
   src: T template | F free-form sample | G image-generated | Y synthetic | O font file | A/S/M/Ms legacy photos
 """
-import json, os
+import io, json, os
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
+import hwcs_charset as CS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC_WEIGHT = {'T': 1.0, 'F': 1.0, 'N': 1.0, 'O': 0.8, 'G': 0.7, 'Y': 0.35}   # N = cut from natural writing
@@ -38,9 +39,10 @@ class LibraryWriter:
         self._n = len(used)
         self._used = used
 
-    def add(self, ch, A, base, ppu, src, w=None, note='', mw=None, gid=None, on=True):
+    def add(self, ch, A, base, ppu, src, w=None, note='', mw=None, gid=None, on=True, square=False):
         A = np.asarray(A, np.float32)
-        A, base = crop_ink(A, float(base))
+        if not square:
+            A, base = crop_ink(A, float(base))
         if A is None:
             return None
         if gid is None or gid in self._used:
@@ -55,6 +57,8 @@ class LibraryWriter:
                                                                                     optimize=True)
         e = {'id': gid, 'ch': ch, 'file': fn, 'base': round(float(base), 2), 'ppu': round(float(ppu), 3), 'src': src,
              'w': float(SRC_WEIGHT.get(src, 1.0) if w is None else w), 'on': bool(on), 'note': note}
+        if square:
+            e['square'] = True
         if mw is not None:
             e['mw'] = mw
         self.idx['glyphs'].append(e)
@@ -129,13 +133,19 @@ def contact_sheet(libdir, out_png, chars=None, include_disabled=True, include_sy
     sheet = Image.new('RGB', (W, H), 'white')
     dr = ImageDraw.Draw(sheet)
     f_big, f_small = font(int(U * 0.6)), font(max(9, int(U * 0.27)))
+    if any(map(CS.is_cjk, keys)):
+        import pymupdf as fitz
+        cjk = fitz.Font('china-s')
+        wide = ImageFont.truetype(io.BytesIO(cjk.buffer), int(U * 0.6))
     for r, (ch, gs) in enumerate(rows):
         y0 = r * rowh
         base = y0 + int(U * 2.55)
         dr.line([(0, base), (W, base)], fill=(255, 160, 160))
         dr.line([(0, base - U), (W, base - U)], fill=(160, 160, 255))
         dr.line([(0, y0 + rowh - 1), (W, y0 + rowh - 1)], fill=(225, 225, 225))
-        dr.text((6, y0 + 6), ch, fill=(200, 0, 0), font=f_big)
+        # For extensions outside the built-in font, show just the code point.
+        if not CS.is_cjk(ch) or cjk.has_glyph(ord(ch)):
+            dr.text((6, y0 + 6), ch, fill=(200, 0, 0), font=wide if CS.is_cjk(ch) else f_big)
         dr.text((6, y0 + int(U * 0.95)), f'U+{ord(ch):04X}', fill=(150, 150, 150), font=f_small)
         for j, g in enumerate(gs):
             x = cw * (j + 1) + 4
@@ -336,17 +346,19 @@ def check_library(libdir, idx=None, like_ratio=0.7, min_own=1.5, single=1.0, unl
             if why == 'touches box edge':
                 flags.setdefault(gid, []).append(why)
     # few copies: compare the ink box with characters of the same kind (charset.default_box classes)
-    import hwcs_charset as CS
     met = {g['id']: glyph_metrics(libdir, g) for g in keep}
     char_box, kinds = {}, {}
     for ch, js in groups.items():
         ms = [met[keep[j]['id']] for j in js if met[keep[j]['id']]]
         if ms:
             char_box[ch] = (float(np.median([m[0] for m in ms])), float(np.median([m[1] for m in ms])))
-            kinds.setdefault(CS.default_box(ch), []).append(ch)
+            if not CS.is_cjk(ch):
+                kinds.setdefault(CS.default_box(ch), []).append(ch)
     kind_box = {k: (float(np.median([char_box[c][0] for c in cs])), float(np.median([char_box[c][1] for c in cs])))
                 for k, cs in kinds.items() if len(cs) >= 3}
     for ch, js in groups.items():
+        if CS.is_cjk(ch):
+            continue
         kb = kind_box.get(CS.default_box(ch))
         if len(js) >= 3 or kb is None:
             continue
@@ -372,7 +384,7 @@ def check_library(libdir, idx=None, like_ratio=0.7, min_own=1.5, single=1.0, unl
         elif np.isfinite(o) and o > unlike * spread and not (np.isfinite(on) and on < unlike * spread_n):
             flags.setdefault(g['id'], []).append('unlike its copies')
         a = np.asarray(Image.open(os.path.join(libdir, g['file'])).convert('L')).astype(np.float32) / 255
-        if stray_pieces(a, g['ppu']):
+        if not CS.is_cjk(ch) and stray_pieces(a, g['ppu']):
             if ch not in pieces:
                 pieces[ch] = _font_pieces(ch)
             if pieces[ch] == 1:

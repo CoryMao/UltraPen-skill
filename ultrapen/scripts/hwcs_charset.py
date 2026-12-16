@@ -3,6 +3,7 @@
 The template asks for every glyph the engine can typeset.  Frequent glyphs get several copies
 (spread over different pages so the copies come out naturally different, not traced)."""
 
+
 def is_han(ch):
     """Unified ideographs, extensions A through I and compatibility ideographs."""
     n = ord(ch)
@@ -11,10 +12,10 @@ def is_han(ch):
             or 0x2F800 <= n <= 0x2FA1F or 0x30000 <= n <= 0x323AF)
 
 
+# Square body in x-heights, slightly taller than a capital, with room below the baseline.
+CELL_SIZE, CELL_TOP = 1.8, 1.6
 OPEN = '（《【「『“‘'
 CLOSE = '，。！？；：、）》】」』”’'
-
-
 CJK_PUNCT = OPEN + CLOSE
 
 
