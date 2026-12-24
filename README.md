@@ -255,8 +255,8 @@ python3 tests/test_han_fill.py                      # ~5 s: Chinese characters f
 ```
 
 The tests simulate a writer with font glyphs and planted habits, and check that the whole loop measures
-the habits back. Issues and pull requests are welcome; please never commit real handwriting samples or
-libraries.
+the habits back. Bug reports and ideas are welcome as issues; pull requests are open to collaborators only.
+Please never commit real handwriting samples or libraries.
 
 ## License
 
