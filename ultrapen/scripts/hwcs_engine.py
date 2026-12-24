@@ -597,6 +597,7 @@ SPACES = {'quad': 2.0, 'qquad': 4.0, ',': 0.3, ';': 0.5, ' ': 0.55, '!': -0.25, 
 IGNORE_CMDS = {'displaystyle', 'textstyle', 'scriptstyle', 'limits', 'nolimits', 'nonumber', 'notag', 'left.',
                'big.', 'relax', 'strut', 'mathstrut', 'allowbreak', 'noindent', 'nobreak', 'qedhere'}
 SKIP_ARG_CMDS = {'label', 'tag', 'vphantom', 'ref', 'eqref', 'hyperref', 'index'}
+ROOT_STOP = ('}', ')', ']', '&', '\\\\', '\\right', '\\middle', '\\end')   # a root followed by these covers nothing
 TEXT_CMDS = {'text', 'mathrm', 'operatorname', 'textrm', 'textnormal', 'mbox', 'textsf', 'mathsf', 'textup',
              'mathit', 'textit', 'emph', 'mathtt', 'texttt', 'textsl', 'mathnormal'}
 BOLD_CMDS = {'mathbf', 'boldsymbol', 'bm', 'textbf', 'pmb'}
@@ -762,6 +763,66 @@ class MathParser:
             out += tok
         return out
 
+    def radicand(self, st):
+        """what a root covers: {..} as in TeX; without braces what a reader of the printed root sees under its bar
+        (a PDF gives `√(I/A)` and `√10`, converted to `\\sqrt (I/A)` and `\\sqrt 10`): a whole (..) group, a whole
+        number, a minus sign with what follows it; otherwise one atom, as in TeX"""
+        nx = self.peek()
+        if nx is None or nx in ROOT_STOP:
+            return Box(0.0)                   # a bare root sign
+        end = self.radicand_end(self.p)
+        if end is None:
+            return self.parse_group(st)
+        sub = MathParser('')
+        sub.t = self.t[self.p:end]
+        self.p = end
+        return hlist(sub.parse_list(st), st)
+
+    def radicand_end(self, i):
+        """index just past an unbraced radicand of several tokens starting at token i, else None"""
+        t = self.t
+        if t[i] in ('-', '−'):
+            j = i + 1
+            while j < len(t) and t[j].isspace():
+                j += 1
+            if j == len(t) or t[j] in ROOT_STOP:
+                return None
+            end = self.radicand_end(j)
+            if end is not None:
+                return end
+            if t[j] == '{':
+                depth = 0
+                for k in range(j, len(t)):
+                    depth += {'{': 1, '}': -1}.get(t[k], 0)
+                    if depth == 0:
+                        return k + 1
+                return None
+            if not t[j].startswith('\\') or t[j][1:] in GREEK or t[j][1:] in SYMS:
+                return j + 1                      # -1, -x, -\pi
+            return None
+        if t[i] == '(':
+            depth = braces = 0
+            for k in range(i, len(t)):
+                if t[k] == '{':
+                    braces += 1
+                elif t[k] == '}':
+                    if not braces:
+                        return None               # the group is cut by a closing brace: leave it
+                    braces -= 1
+                elif not braces and t[k] == '(':
+                    depth += 1
+                elif not braces and t[k] == ')':
+                    depth -= 1
+                    if not depth:
+                        return k + 1
+            return None                           # never closed
+        if t[i].isdigit():
+            k = i
+            while k < len(t) and (t[k].isdigit() or (t[k] == '.' and k + 1 < len(t) and t[k + 1].isdigit())):
+                k += 1
+            return k if k > i + 1 else None
+        return None
+
     def parse_list(self, st, stop=()):
         atoms = []
         while True:
@@ -788,6 +849,8 @@ class MathParser:
         cls = 'ord'
         base = None
         limits = False
+        if tok == '√':           # a root typed as a character: drawn like \sqrt, so it needs no glyph of its own
+            tok = r'\sqrt'
         if tok == '{':
             atoms = self.parse_list(st, stop=('}',))
             self.next()
@@ -826,7 +889,7 @@ class MathParser:
                 base = binom(n, d, st)
             elif name == 'sqrt':
                 idx = self.opt_raw()
-                c = self.parse_group(st)
+                c = self.radicand(st)
                 base = sqrt_box(c, st)
                 if idx:
                     ib = math_box(idx, st.script().script())
@@ -1305,12 +1368,15 @@ def sqrt_box(c, st):
     pts1 = [(0.0, 0.32 * H), (0.16 * s, 0.4 * H)]
     pts2 = [(0.16 * s, 0.4 * H), (0.34 * s, -D)]
     pts3 = [(0.34 * s, -D), (0.5 * s, 0.4 * H), (rw, H)]
-    box = Box(rw + pad + c.w + 0.25 * s, H + 0.1 * s, D)
+    # the bar reaches past the last ink, not only past the advance: a ) leaning right can end later
+    right = max([c.w] + [ink_right(it) + max(0.0, it['sh']) * (it['y'] + it['v'].top * it['s'])
+                         for it in c.items if it['k'] == 'g'])
+    box = Box(rw + pad + right + 0.25 * s, H + 0.1 * s, D)
     pw = pen(s)
     box.items.append(stroke_item(pts1, pw, pw, st.color))
     box.items.append(stroke_item(pts2, pw, pw, st.color))
     box.items.append(stroke_item(pts3, pw, pw, st.color))
-    bar = hrule(rw, rw + pad + c.w + 0.15 * s, H, s, st.color, room=(H - c.h) / s)
+    bar = hrule(rw, rw + pad + right + 0.15 * s, H, s, st.color, room=(H - c.h) / s)
     bar['pts'][0] = (rw, H)                     # the bar starts where the root sign ends
     box.items.append(bar)
     box.add(mark_box(c, 'sqrt'), rw + pad, 0)

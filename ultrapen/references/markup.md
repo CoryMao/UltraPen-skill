@@ -33,7 +33,9 @@ it (`"bold": "highlight"`, colour `colors.highlight`): fake-bold handwriting loo
 
 Supported:
 - **Scripts and primes:** `^ _ '`; a superscript that is one mark (`^*`, `^\prime`, `^\dagger`, `^\circ`) sits at the top-right corner of its base at a size of its own
-- **Structures:** `\frac \dfrac \tfrac \binom \sqrt[n]{}`
+- **Structures:** `\frac \dfrac \tfrac \binom \sqrt[n]{}`. A root written as the character `√` is drawn like `\sqrt`
+  (no glyph needed). Without braces a root covers a whole `(..)` group, a whole number or a minus sign with what
+  follows (`√(I/A)`, `\sqrt 10`, `√-1`, as a PDF gives them); otherwise one token, as in TeX
 - **Accents:** `\hat \bar \overline \tilde \vec \dot \ddot \underline`
 - **Delimiters:** `\left..\right` (any delimiter, incl. `.` `\|` `\{` `\langle`), `\big \Big \bigg \Bigg` (`l`/`r`/`m` variants), `\middle`
 - **Big operators:** `\sum \prod \int \bigcup \bigcap`, with limits in displays
