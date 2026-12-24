@@ -85,10 +85,27 @@ def norm_words(s):
     return [w.lower() for w in re.findall(r"[A-Za-z]{2,}", s)]
 
 
+def table_text(m):
+    """the words of a table display line (its cells are text): spec, rules and separators dropped"""
+    s = m.group(0)
+    if '\\begin{tabular' not in s:
+        return ' '
+    s = re.sub(r'\\begin\{tabular\*?\}(\{[^{}]*\})?\{([^{}]|\{[^{}]*\})*\}', ' ', s)
+    s = re.sub(r'\\end\{tabular\*?\}', ' ', s)
+    s = re.sub(r'\\multicolumn\{[^}]*\}\{[^}]*\}', ' ', s)
+    s = re.sub(r'\\(hline|toprule|midrule|bottomrule)\b(\[[^\]]*\])?|\\(cline|cmidrule)(\([^)]*\))?\{[^}]*\}', ' ', s)
+    s = s.replace('\\\\', ' ').replace('\\&', ' ').replace('&', ' ')
+    return s[2:].replace('{', ' ').replace('}', ' ')
+
+
 def strip_markup(t):
-    t = re.sub(r'^\$\$.*$', ' ', t, flags=re.M)          # display lines first: "$$" would pair with inline "$"
+    t = re.sub(r'^\|.*\|\s*$', lambda m: ' ' if re.fullmatch(r'[\s|:-]+', m.group(0)) else
+               m.group(0).replace('|', ' '), t, flags=re.M)                     # Markdown table rows
+    t = re.sub(r'^\$\$.*$', table_text, t, flags=re.M)     # display lines first: "$$" would pair with inline "$"
     t = re.sub(r'\$[^$\n]*\$', ' ', t)
     t = re.sub(r'^%%.*$', ' ', t, flags=re.M)
+    t = re.sub(r'^\s*\[(colbreak|columnbreak|space [\d.]+|box(\s[^\]]*)?|/box|endbox|row(\s[^\]]*)?|/row|endrow|next)\]'
+               r'\s*$', ' ', t, flags=re.M)                       # layout lines: no words of the sheet
     t = re.sub(r'\[fig [^\]]*\]', ' ', t)
     t = re.sub(r'\[\[[^|\]]*\|', ' ', t).replace(']]', ' ')
     t = t.replace('**', ' ').replace('`', ' ').replace('%% CHECK-MATH', ' ')
@@ -162,11 +179,12 @@ def find_collisions(rep, dpi=200):
     drawn alone on a small canvas, where and as tilted as render_sheet drew it."""
     cfg, geo, pairs = placed_items(rep)
     xh = rep['xh_mm']
+    E.set_pen_scale(xh)                   # "pen_mm": the pen the sheet was drawn with
     PXMM = dpi / 25.4
     XH = xh * PXMM
-    colw, _, colw_mm, _ = geo.cols(xh)
     margin = int(2.5 * XH) + 4
     H = int(round(geo.H * PXMM))
+    W = int(round(geo.W * PXMM))
     strips, issues = {}, []
     edge = max(2, int(0.35 * PXMM))
     for k, (rec, it) in enumerate(pairs):
@@ -174,26 +192,27 @@ def find_collisions(rep, dpi=200):
             continue
         x0, Y0 = rec['x_mm'] * PXMM, rec['y_mm'] * PXMM
         sx, sy = int(x0) - margin, int(Y0) - margin
-        w, h = int(colw * XH) + 2 * margin, int(E.item_height(it) * XH) + 2 * margin
+        w, h = int(it.cw * XH) + 2 * margin, int(E.item_height(it) * XH) + 2 * margin
         cv = E.Canvas(w, h, XH)
-        RS.draw_item(cv, it, x0 - sx, Y0 - sy, XH, colw, tilt=rec.get('tilt'), drift=rec.get('drift'))
+        RS.draw_item(cv, it, x0 - sx, Y0 - sy, XH, it.cw, tilt=rec.get('tilt'), drift=rec.get('drift'))
         ink = np.zeros((h, w), bool)
         for L in cv.layers.values():
             ink |= L > 60
         key = (rec['page'], rec['col'])
-        if key not in strips:
-            strips[key] = [np.zeros((H + 2 * margin, w), bool), None]
+        if key not in strips:                             # page-wide: boxes and [row] cells sit anywhere in it
+            strips[key] = [np.zeros((H + 2 * margin, W + 2 * margin), bool), None]
         strip, above = strips[key]
-        y0 = sy + margin                                  # the strip starts `margin` above the page
-        ov = int((strip[y0:y0 + h] & ink).sum())
+        y0 = sy + margin                                  # the strip starts `margin` above and left of the page
+        xs = sx + margin
+        a0, a1 = max(0, xs), min(strip.shape[1], xs + w)
+        ov = int((strip[y0:y0 + h, a0:a1] & ink[:, a0 - xs:a1 - xs]).sum())
         if ov > 25:
             issues.append({'kind': 'lines touch', 'item': k, 'page': rec['page'], 'col': rec['col'],
                            'px': ov, 'text': rec.get('text', ''), 'above': above})
-        strip[y0:y0 + h] |= ink
+        strip[y0:y0 + h, a0:a1] |= ink[:, a0 - xs:a1 - xs]
         strips[key][1] = rec.get('text', '')
-        cx0 = RS.column_x0(geo, rec['col'] - 1, colw_mm) * PXMM       # the column's own edges
-        right = int(cx0 + colw * XH) - sx + edge
-        left = int(cx0) - sx - edge
+        right = int(x0 + it.cw * XH) - sx + edge          # the edges of its own room (column, box or cell)
+        left = int(x0) - sx - edge
         if ink[:, right:].sum() > 20:
             issues.append({'kind': 'ink past the right column edge', 'item': k, 'page': rec['page'],
                            'col': rec['col'], 'text': rec.get('text', '')})
@@ -212,7 +231,7 @@ def cmd_collisions(a):
     print(f'{len(issues)} collision/overflow issues')
 
 
-RISKS = ('squeezed', 'matrix', 'cases', 'stand-ins', 'generated glyphs', 'nesting')
+RISKS = ('squeezed', 'matrix', 'table', 'cases', 'stand-ins', 'generated glyphs', 'nesting')
 
 
 def risks(r):
@@ -226,7 +245,7 @@ def risks(r):
     if 'squeezed' in marks:
         score += 3
         why.append(('squeezed', 'squeezed to fit'))
-    for m in ('matrix', 'cases'):
+    for m in ('matrix', 'table', 'cases'):
         if m in marks:
             score += 2
             why.append((m, m))
@@ -350,8 +369,16 @@ def cmd_check(a):
     for op in rep.get('orphans') or []:
         problems.append('edit not applied, its element no longer exists: ' + json.dumps(op, ensure_ascii=False) +
                         ' (hwcs.py edit --list / --drop N)')
+    pen_mm = None
+    try:
+        pen_mm = float(json.load(open(rep['config'], encoding='utf-8')).get('pen_mm') or 0) or None
+    except (OSError, TypeError, ValueError, KeyError):
+        pass
     if rep['xh_mm'] < 0.9:
-        notes.append(f"small handwriting: x-height {rep['xh_mm']:.2f} mm (fine pens only)")
+        notes.append(f"small handwriting: x-height {rep['xh_mm']:.2f} mm (fine pens only; print a page to check)")
+    if pen_mm and pen_mm > 0.33 * rep['xh_mm']:
+        notes.append(f"pen_mm {pen_mm:g} is {pen_mm / rep['xh_mm']:.0%} of the x-height: small letters may fill in "
+                     f"(e, a, 8); look at a spot crop, or lower pen_mm")
     if rep.get('uncalibrated') or 'defaults' in rep.get('habits', ''):
         notes.append('spacing and math layout use the defaults (no style.json): ' + rep.get('habits', ''))
     issues = rep['collisions'] if rep.get('collisions') is not None else find_collisions(rep)   # a 200-dpi render
@@ -390,21 +417,20 @@ def cmd_tiles(a):
     out = a.out or os.path.join(os.path.dirname(a.report), 'qa_tiles')
     os.makedirs(out, exist_ok=True)
     xh = rep['xh_mm']
-    colw, colh, colw_mm, colh_mm = geo.cols(xh)
     n = 0
     for pi, path in enumerate(rep['pages']):
         im = Image.open(path)
         dpi = rep['dpi']
         PX = dpi / 25.4
         a_ = np.asarray(im.convert('L'))
-        for c in range(geo.NCOL):
-            x0 = int(RS.column_x0(geo, c, colw_mm) * PX) - int(1.5 * PX)
-            x1 = int((RS.column_x0(geo, c, colw_mm) + colw_mm) * PX) + int(1.5 * PX)
-            col = a_[:, max(0, x0):x1]
-            rows = np.where((col < 200).sum(1) > 0)[0]
+        for c, (cx, cy, colw_mm, colh_mm) in enumerate(geo.page_slots(pi, xh)):
+            x0 = int(cx * PX) - int(1.5 * PX)
+            x1 = int((cx + colw_mm) * PX) + int(1.5 * PX)
+            col = a_[int(cy * PX):int((cy + colh_mm) * PX) + int(1.5 * PX), max(0, x0):x1]
+            rows = np.where((col < 200).sum(1) > 0)[0] + int(cy * PX)
             if not len(rows):
                 continue
-            y = int((geo.MT + geo.header_mm(xh) - 1) * PX)
+            y = int((cy - 1) * PX)
             yend = rows.max() + 20
             th = int(colw_mm * PX * 0.9)          # roughly square tiles: readable when viewed
             k = 0
@@ -442,6 +468,7 @@ def cmd_line(a):
     sh = sheet_from_report(rep)
     geo = sh.geo
     cols, used = sh.layout(rep['xh_mm'])
+    E.set_pen_scale(rep['xh_mm'])
     XH = 60
     colw, colh, _, _ = geo.cols(rep['xh_mm'])
     for col in cols:

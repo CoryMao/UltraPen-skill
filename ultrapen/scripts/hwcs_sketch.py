@@ -451,9 +451,26 @@ def shape(b, color=(0, 0, 0), scale=1.0, key=None):
 
 
 def cells(row):
-    """the entries of one matrix row: apart by | when there is one, else by spaces ($...$ stays one entry)"""
-    if '|' in row.replace('\\|', ''):
-        return [v.strip() for v in re.split(r'(?<!\\)\|', row)]
+    """the entries of one matrix row: apart by | when there is one outside $...$, else by spaces ($...$ stays one
+    entry); a | inside $...$ (an absolute value) stays in its entry"""
+    out, cur, inmath, bar = [], '', False, False
+    i = 0
+    while i < len(row):
+        c = row[i]
+        if c == '\\' and row[i + 1:i + 2] == '|':
+            cur += row[i:i + 2]
+            i += 2
+            continue
+        if c == '$':
+            inmath = not inmath
+        if c == '|' and not inmath:
+            out.append(cur.strip())
+            cur, bar = '', True
+        else:
+            cur += c
+        i += 1
+    if bar:
+        return out + [cur.strip()]
     return re.findall(r'\$[^$]*\$|\S+', row)
 
 

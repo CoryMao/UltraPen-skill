@@ -61,6 +61,8 @@ DEFAULT_STYLE = {
                                 # normally), 'heavy' (strokes thickened), 'plain'.  Headings stay heavy.
     'pen': 'even',              # 'even': every glyph is drawn with the writer's one pen width, whatever its size
                                 # (scripts, headings, resized variants); 'scaled': strokes scale with the glyph
+    'pen_mm': None,             # a pen of this width in mm at any handwriting size (else the writer's pen, as
+                                # wide relative to the letters as they wrote it): small writing in a normal pen
 }
 STYLE = json.loads(json.dumps(DEFAULT_STYLE))
 
@@ -75,6 +77,23 @@ def set_style(cfg):
     for k, ok in (('bold', ('highlight', 'heavy', 'plain')), ('pen', ('even', 'scaled'))):
         if cfg and cfg.get(k) in ok:
             STYLE[k] = cfg[k]
+    try:
+        pm = float((cfg or {}).get('pen_mm') or 0)
+    except (TypeError, ValueError):
+        pm = 0.0
+    STYLE['pen_mm'] = pm if pm > 0 else None
+    set_pen_scale(None)
+
+
+def set_pen_scale(xh_mm):
+    """before drawing pages at this x-height (mm): with "pen_mm", every stroke (glyphs and drawn lines) is drawn
+    pen_mm wide on paper - PEN_F times the writer's own pen, which is LIB.pen x-heights wide.  None: the writer's
+    pen (drawing at the writer's scale: templates, calibration, previews)"""
+    global PEN_F
+    pm = STYLE.get('pen_mm')
+    p = getattr(LIB, 'pen', None) if LIB is not None else None
+    PEN_F = (pm / xh_mm) / p if (pm and xh_mm and p) else 1.0
+    return PEN_F
 
 
 # Handwriting HABITS (spacing, rhythm, math layout) in x-height units.  The defaults below are the
@@ -328,6 +347,7 @@ class Lib:
 
 LIB = None
 CUR_XH = 1.0          # px per x-height of the canvas being drawn (set by Canvas.glyph)
+PEN_F = 1.0           # every stroke this many times the writer's pen: "pen_mm" at the x-height drawn (set_pen_scale)
 PEN_DEFAULT = 0.085   # pen width in x-heights when the library gives no measure (empty library)
 
 
@@ -1013,8 +1033,15 @@ class MathParser:
                 base = text_box(':', st)
             elif name == 'begin':
                 env = self.group_raw()
-                if env == 'array' or env.startswith('alignat'):
-                    self.group_raw()       # column spec / count
+                if env in TABLE_ENVS:
+                    if env in ('tabular*', 'tabularx', 'tabulary'):
+                        self.group_raw()   # total width
+                    self.opt_raw()         # [t] / [b]
+                    spec = self.group_raw()
+                    base = table_box(self.table_body(), spec, st, text=env != 'array')
+                    return (base, 'ord')
+                if env.startswith('alignat'):
+                    self.group_raw()       # column count
                 if env in ('cases', 'dcases', 'rcases', 'cases*'):
                     base = cases_box(self.parse_rows(st), st)
                 elif env in MATRIX_ENVS:
@@ -1159,6 +1186,23 @@ class MathParser:
         if tok == '*':
             return glyph_box('*', st.size * HAND['script_star'], st.bold, True, st.color)
         return glyph_box(tok, st.size, st.bold, True, st.color)
+
+    def table_body(self):
+        """the raw source of a table environment up to its matching \\end{..} (consumed), nested environments
+        included"""
+        out, depth = [], 0
+        while self.p < len(self.t):
+            tok = self.t[self.p]
+            self.p += 1
+            if tok == '\\begin':
+                depth += 1
+            elif tok == '\\end':
+                if depth == 0:
+                    self.group_raw()
+                    break
+                depth -= 1
+            out.append(tok)
+        return ''.join(out)
 
     def parse_rows(self, st):
         rows = []
@@ -1662,6 +1706,371 @@ def stack_box(rows, st):
     return vstack(lines, st, gap=0.35, align='left')
 
 
+# --------------------------------------------------------------------------- tables
+TABLE_ENVS = ('array', 'tabular', 'tabular*', 'tabularx', 'tabulary', 'longtable', 'tabu')
+# lengths in a column spec, in x-heights (a 10 pt font: x-height about 1.5 mm, em about 2.2 x-heights)
+LEN_XH = {'em': 2.2, 'ex': 1.0, 'cm': 6.6, 'mm': 0.66, 'in': 16.7, 'pt': 0.23, 'bp': 0.23, 'pc': 2.8}
+TEXTWIDTH_XH = 40.0        # \textwidth, \linewidth ... in a p{} column: about one cheat-sheet column
+FULL_RULES = {'hline': 1.0, 'toprule': 1.5, 'midrule': 1.0, 'bottomrule': 1.5, 'Xhline': 1.5, 'specialrule': 1.0}
+PART_RULES = ('cline', 'cmidrule')
+
+
+def length_xh(src):
+    """a TeX length (3cm, 0.3\\textwidth, 12em) in x-heights, or None"""
+    t = src.strip()
+    m = re.match(r'^([\d.]*)\s*\\(textwidth|linewidth|columnwidth|hsize)$', t)
+    if m:
+        return (float(m.group(1)) if m.group(1) not in ('', '.') else 1.0) * TEXTWIDTH_XH
+    m = re.match(r'^([\d.]+)\s*([a-z]{2})$', t)
+    if m and m.group(2) in LEN_XH:
+        return float(m.group(1)) * LEN_XH[m.group(2)]
+    return None
+
+
+def _group(src, i):
+    """({...} content, index after it) of the brace group at or after i; ('', i) when there is none"""
+    n = len(src)
+    while i < n and src[i].isspace():
+        i += 1
+    if i >= n or src[i] != '{':
+        return '', i
+    depth = 0
+    for j in range(i, n):
+        if src[j] == '{':
+            depth += 1
+        elif src[j] == '}':
+            depth -= 1
+            if depth == 0:
+                return src[i + 1:j], j + 1
+    return src[i + 1:], n
+
+
+def parse_colspec(spec):
+    """a tabular/array column spec -> (cols, rules): cols [(align 'l'|'c'|'r', wrap width in x-heights or None)];
+    rules[k]: how many vertical rules stand before column k (k = len(cols): after the last).  p/m/b{w} and X wrap
+    their text; @{..} !{..} >{..} <{..} are dropped; *{n}{..} repeats."""
+    cols, rules = [], [0]
+    s, i = spec, 0
+    while i < len(s):
+        c = s[i]
+        i += 1
+        if c.isspace():
+            continue
+        if c == '|':
+            rules[-1] += 1
+        elif c in 'lcrS':
+            cols.append(('c' if c == 'S' else c, None))
+            rules.append(0)
+        elif c in 'LCRJ':                   # tabulary
+            cols.append(({'L': 'l', 'C': 'c', 'R': 'r', 'J': 'l'}[c], 12.0))
+            rules.append(0)
+        elif c in 'pmb':
+            w, i = _group(s, i)
+            cols.append(('l', length_xh(w) or 12.0))
+            rules.append(0)
+        elif c == 'X':
+            cols.append(('l', 14.0))
+            rules.append(0)
+        elif c in '@!><':
+            _, i = _group(s, i)
+        elif c == '*':
+            cnt, i = _group(s, i)
+            sub, i = _group(s, i)
+            try:
+                k = int(cnt)
+            except ValueError:
+                k = 1
+            s, i = sub * k + s[i:], 0
+    if not cols:
+        cols, rules = [('l', None)], [0, 0]
+    return cols, rules
+
+
+def split_top(src, sep):
+    """src split at sep where it stands outside braces, $...$ and nested environments (a backslash-escaped sep
+    is not a split: '\\\\&'; for sep '\\\\\\\\' only that pair is)"""
+    out, cur, depth, env, inmath, i, n = [], [], 0, 0, False, 0, len(src)
+    while i < n:
+        if src.startswith('\\begin', i):
+            env += 1
+        elif src.startswith('\\end', i):
+            env -= 1
+        c = src[i]
+        if c == '\\' and i + 1 < n:
+            two = src[i:i + 2]
+            if two == sep and depth == 0 and env == 0 and not inmath:
+                out.append(''.join(cur))
+                cur = []
+                i += 2
+                continue
+            cur.append(two)
+            i += 2
+            continue
+        if c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+        elif c == '$':
+            inmath = not inmath
+        if src.startswith(sep, i) and depth == 0 and env == 0 and not inmath:
+            out.append(''.join(cur))
+            cur = []
+            i += len(sep)
+            continue
+        cur.append(c)
+        i += 1
+    out.append(''.join(cur))
+    return out
+
+
+def take_rules(row):
+    """the rule commands at the start of a row's source -> (full rules [weight, ...], partial [(c0, c1, weight)],
+    rest of the row)"""
+    full, part = [], []
+    while True:
+        r = row.lstrip()
+        m = re.match(r'\\([A-Za-z]+)\*?', r)
+        if not m:
+            return full, part, r
+        name = m.group(1)
+        k = m.end()
+        if name in FULL_RULES:
+            if name in ('specialrule', 'Xhline'):
+                for _ in range(1 if name == 'Xhline' else 3):
+                    _, k = _group(r, k)
+            else:
+                k2 = k
+                while k2 < len(r) and r[k2].isspace():
+                    k2 += 1
+                if k2 < len(r) and r[k2] == '[':        # \midrule[1pt]
+                    k = r.find(']', k2) + 1 or k
+            full.append(FULL_RULES[name])
+        elif name in PART_RULES:
+            k2 = k
+            while k2 < len(r) and r[k2].isspace():
+                k2 += 1
+            if k2 < len(r) and r[k2] in '[(':           # \cmidrule(lr){2-3}, \cmidrule[1pt]
+                close = ']' if r[k2] == '[' else ')'
+                k = r.find(close, k2) + 1 or k
+            arg, k = _group(r, k)
+            mm = re.match(r'\s*(\d+)\s*-\s*(\d+)', arg)
+            if mm:
+                part.append((int(mm.group(1)) - 1, int(mm.group(2)) - 1, 1.0))
+        elif name in ('rowcolor', 'noalign', 'addlinespace', 'arraystretch', 'rule', 'cellcolor', 'vspace'):
+            if r[k:k + 1] == '[':
+                k = r.find(']', k) + 1 or k
+            _, k = _group(r, k)
+            if name == 'rowcolor':
+                pass
+        else:
+            return full, part, r
+        row = r[k:]
+
+
+def unescape_cell(src):
+    """a hand-written LaTeX text cell -> inline markup: \\textbf{..} -> **..**, \\textit/\\emph/\\text{..} -> ..,
+    \\& \\% \\_ \\# -> the character (math in $...$ is kept)"""
+    parts = re.split(r'(\$[^$]*\$)', src)
+    out = []
+    for k, t in enumerate(parts):
+        if k % 2 == 0:
+            t = re.sub(r'\\textbf\s*\{([^{}]*)\}', r'**\1**', t)
+            t = re.sub(r'\\(?:textit|emph|textrm|text|textsf|texttt|textup|mbox)\s*\{([^{}]*)\}', r'\1', t)
+            t = re.sub(r'\\([&%_#{}])', r'\1', t).replace('~', ' ')
+        out.append(t)
+    return ''.join(out)
+
+
+def text_cell(raw, st, wrap=None):
+    """a table cell of text with inline markup ($math$, **bold**, [[colour|text]]) at the table's size, on one line
+    or broken into lines of at most wrap x-heights"""
+    chunks = para_chunks(unescape_cell(raw).strip(), size=st.size, color=st.color)
+    if not chunks:
+        return Box(0.0)
+    lines = break_lines(chunks, wrap * st.size if wrap else 1e9)
+    rows = []
+    for ln in lines:
+        b = Box(0.0, 0.0, 0.0)
+        for x, bx in ln.items:
+            b.add(bx, x, 0.0)
+            b.w = max(b.w, x + bx.w)
+            b.h = max(b.h, bx.h)
+            b.d = max(b.d, bx.d)
+        b.tall = any(bx.tall for _, bx in ln.items)
+        rows.append(b)
+    if len(rows) == 1:
+        return rows[0]
+    out = Box(max(r.w for r in rows), rows[0].h, 0.0)
+    y = 0.0
+    for i, r in enumerate(rows):
+        if i:
+            y -= max(rows[i - 1].d + r.h + 0.25 * st.size, STYLE['leading'] * 0.8 * st.size)
+        out.add(r, 0.0, y)
+    out.d = -(y - rows[-1].d)
+    out.tall = True
+    return out
+
+
+def vrule(x, y0, y1, size=1.0, color=(0, 0, 0), thin=None):
+    """a vertical line in the writer's pen from y0 up to y1, sliding a little sideways like hrule()"""
+    w = (thin if thin is not None else pen()) * size
+    L = abs(y1 - y0)
+    ts, d = slide(L / size, HAND['line_slide'], HAND['drift_len'])
+    ys = y0 + np.sign(y1 - y0 or 1) * ts * size
+    xs = x + d * size
+    return stroke_item(list(zip(xs, ys)), thick=w, thin=w, color=color)
+
+
+def table_box(body, spec, st, text=True):
+    """a tabular (text cells, text=True) or array (math cells) with its column alignments, vertical rules (| in the
+    spec), \\hline / booktabs rules and \\cline / \\cmidrule, \\multicolumn, p{} columns wrapping their text; each
+    row as high as its tallest cell.  The rules are drawn in the writer's pen, overshooting the corners a little."""
+    s = st.size
+    cols, vr = parse_colspec(spec)
+    ncol = len(cols)
+    rows_src = split_top(body, '\\\\')
+    rows, above, partial = [], [], []
+    for k, rsrc in enumerate(rows_src):
+        rsrc = re.sub(r'^\s*\[[^\]]*\]', '', rsrc) if k else rsrc           # \\[4pt]
+        full, part, rest = take_rules(rsrc)
+        if not rest.strip() and k == len(rows_src) - 1:
+            above.append(full)
+            partial.append(part)
+            break
+        cells, j = [], 0
+        for csrc in split_top(rest, '&'):
+            span, al, wrap, edge = 1, None, None, None
+            m = re.match(r'\s*\\multicolumn\s*', csrc)
+            if m:
+                ns, q = _group(csrc, m.end())
+                sp, q = _group(csrc, q)
+                csrc, _ = _group(csrc, q)
+                try:
+                    span = max(1, int(ns))
+                except ValueError:
+                    span = 1
+                mc, mr = parse_colspec(sp)
+                al, wrap, edge = mc[0][0], mc[0][1], (mr[0], mr[-1])
+            elif j < ncol:
+                al, wrap = cols[j]
+            if text:
+                bx = text_cell(csrc, st, wrap)
+            else:
+                bx = hlist(MathParser(csrc).parse_list(st), st) if csrc.strip() else Box(0.0)
+            cells.append((bx, j, span, al or 'c', edge))
+            j += span
+        ncol = max(ncol, j)
+        rows.append(cells)
+        above.append(full)
+        partial.append(part)
+    if not rows:
+        return Box(0.0)
+    while len(above) < len(rows) + 1:
+        above.append([])
+        partial.append([])
+    cols = cols + [('c', None)] * (ncol - len(cols))
+    vr = vr + [0] * (ncol + 1 - len(vr))
+    ruled = any(vr) or any(above)
+    padx = 0.7 * s
+    gap_plain = (1.0 if text else 0.9) * s
+    # column widths, then multicolumn cells that need more room widen the columns they span
+    cw = [0.0] * ncol
+    for cells in rows:
+        for bx, j, span, al, edge in cells:
+            if span == 1:
+                cw[j] = max(cw[j], bx.w)
+
+    def inner_gap(k):            # room between column k-1 and k (k = 1..ncol-1)
+        return 2 * padx + 0.22 * s * max(0, vr[k] - 1) if vr[k] else gap_plain
+    for cells in rows:
+        for bx, j, span, al, edge in cells:
+            if span > 1:
+                have = sum(cw[j:j + span]) + sum(inner_gap(k) for k in range(j + 1, j + span))
+                if bx.w > have:                    # spread the extra room over the columns it spans
+                    for q in range(j, j + span):
+                        cw[q] += (bx.w - have) / span
+    left = padx + 0.22 * s * max(0, vr[0] - 1) if vr[0] else 0.0
+    right = padx + 0.22 * s * max(0, vr[ncol] - 1) if vr[ncol] else 0.0
+    xs = [left]
+    for k in range(1, ncol):
+        xs.append(xs[-1] + cw[k - 1] + inner_gap(k))
+    W = xs[-1] + cw[-1] + right
+    # rule positions between columns (x of each of the rules at boundary k)
+    def vx(k):
+        if k == 0:
+            base = 0.0
+        elif k == ncol:
+            base = W - 0.22 * s * max(0, vr[k] - 1)
+        else:
+            base = xs[k] - inner_gap(k) / 2 - 0.11 * s * max(0, vr[k] - 1)
+        return [base + 0.22 * s * q for q in range(vr[k])]
+    # rows: baseline of each, with room for the rules between them
+    pady = 0.38 * s if ruled else 0.0
+    rh = [max([bx.h for bx, *_ in cells] + [1.3 * s]) for cells in rows]
+    rd = [max([bx.d for bx, *_ in cells] + [0.4 * s]) for cells in rows]
+    ys, hy = [], []          # baselines; y of the boundary above each row (and below the last)
+    y = 0.0
+    for i in range(len(rows)):
+        nr = len(above[i])
+        if i == 0:
+            top = 0.0
+            y = top - pady - 0.2 * s * max(0, nr - 1) - rh[0]
+            hy.append(top)
+        else:
+            gap = (2 * pady + 0.2 * s * max(0, nr - 1)) if (ruled and (nr or partial[i])) else (0.3 * s if not ruled else 0.12 * s)
+            bot_prev = ys[-1] - rd[i - 1]
+            y = bot_prev - gap - rh[i]
+            hy.append(bot_prev - gap / 2)
+        ys.append(y)
+    nr = len(above[len(rows)])
+    bottom = ys[-1] - rd[-1] - pady - 0.2 * s * max(0, nr - 1)
+    hy.append(bottom)
+    top0 = 0.0
+    shift = HAND['axis'] * s - (top0 + bottom) / 2
+    box = Box(W, top0 + shift, -(bottom + shift))
+    for cells, yy in zip(rows, ys):
+        for bx, j, span, al, edge in cells:
+            x0 = xs[j]
+            wspan = sum(cw[j:j + span]) + sum(inner_gap(k) for k in range(j + 1, j + span))
+            x = x0 + {'l': 0.0, 'c': (wspan - bx.w) / 2, 'r': wspan - bx.w}.get(al, 0.0)
+            box.add(bx, x, yy + shift)
+    over = 0.12 * s
+    col = st.color
+    # horizontal rules (full ones overshoot the outer vertical rules a little, as a hand draws a table)
+    for i, ws in enumerate(above):
+        for q, wgt in enumerate(ws):
+            yq = hy[i] + shift - (0.2 * s * q if i < len(rows) else -0.2 * s * q)
+            x0 = -over * (1 if vr[0] else 0.3) + rn(0.03) * s
+            x1 = W + over * (1 if vr[ncol] else 0.3) + rn(0.03) * s
+            box.items.append(hrule(x0, x1, yq, size=s, color=col, thin=pen() * wgt, freehand=False))
+        for c0, c1, wgt in partial[i]:
+            if 0 <= c0 <= c1 < ncol:
+                x0 = xs[c0] - 0.15 * s
+                x1 = xs[c1] + cw[c1] + 0.15 * s
+                box.items.append(hrule(x0, x1, hy[i] + shift, size=s, color=col, thin=pen() * wgt, freehand=False))
+    # vertical rules, broken where a multicolumn cell covers them
+    for k in range(ncol + 1):
+        if not vr[k]:
+            continue
+        covered = []
+        for i, cells in enumerate(rows):
+            covered.append(any(j < k < j + span for _, j, span, _, _ in cells))
+        i = 0
+        while i < len(rows):
+            if covered[i]:
+                i += 1
+                continue
+            i0 = i
+            while i < len(rows) and not covered[i]:
+                i += 1
+            ya = hy[i0] + shift + (over if i0 == 0 else 0.0)
+            yb = hy[i] + shift - (over if i == len(rows) else 0.0)
+            for xq in vx(k):
+                box.items.append(vrule(xq + rn(0.02) * s, yb + rn(0.03) * s, ya + rn(0.03) * s, size=s, color=col))
+    box.tall = True
+    return mark_box(box, 'table')
+
+
 def math_atoms(src, st):
     return MathParser(src).parse_list(st)
 
@@ -1888,8 +2297,9 @@ NOM_DEP = 0.75
 
 
 class Line:
-    def __init__(self, items, indent, asc, dep):
+    def __init__(self, items, indent, asc, dep, nc=None):
         self.items, self.indent, self.asc, self.dep = items, indent, asc, dep
+        self.nc = len(items) if nc is None else nc        # how many of the paragraph's chunks it holds
 
 
 def break_lines(chunks, width, indent_first=0.0, indent=0.0):
@@ -1910,7 +2320,7 @@ def break_lines(chunks, width, indent_first=0.0, indent=0.0):
             else:
                 asc = max(asc, b.h - 0.2)
                 dep = max(dep, b.d - 0.55)
-        lines.append(Line(cur, ind, asc, dep))
+        lines.append(Line(cur, ind, asc, dep, len(cur)))
         cur = []
     for b, gap in chunks:
         if cur and x + gap + b.w > avail:
@@ -1943,6 +2353,79 @@ def break_lines(chunks, width, indent_first=0.0, indent=0.0):
 
 
 # --------------------------------------------------------------------------- document model (markup)
+def box_opts(src):
+    """[box red fill=lightblue] -> {'color': 'red', 'fill': 'lightblue'} (both optional)"""
+    o = {}
+    for t in src.split():
+        if t.startswith('fill='):
+            o['fill'] = t[5:]
+        elif '=' not in t:
+            o['color'] = t
+    return o
+
+
+def row_ratios(src):
+    """[row 2:1] / [row 2 1] -> [2.0, 1.0]; [row] / [row 3] -> [] / three equal cells"""
+    t = src.replace(':', ' ').split()
+    try:
+        v = [float(x) for x in t]
+    except ValueError:
+        warn('unknown_cmd', f'[row {src}]')
+        return []
+    if len(v) == 1 and ':' not in src:
+        return [1.0] * max(1, int(v[0]))
+    return [x for x in v if x > 0]
+
+
+def is_pipe_row(s):
+    """a line of a Markdown table: starts and ends with | and has a cell"""
+    return len(s) > 2 and s.startswith('|') and s.endswith('|') and not s.startswith('||')
+
+
+def pipe_cells(row):
+    """the cells of a Markdown table row; | inside $...$ or escaped (\\|) stays in the cell"""
+    out, cur, inmath, i = [], '', False, 0
+    body = row.strip()[1:-1]
+    while i < len(body):
+        c = body[i]
+        if c == '\\' and body[i + 1:i + 2] == '|':
+            cur += '|'
+            i += 2
+            continue
+        if c == '$':
+            inmath = not inmath
+        if c == '|' and not inmath:
+            out.append(cur.strip())
+            cur = ''
+        else:
+            cur += c
+        i += 1
+    out.append(cur.strip())
+    return out
+
+
+def pipe_table(rows):
+    """Markdown table rows -> the source of a ruled tabular (every cell boxed, a rule under the header when a
+    |---| line follows it); alignment from :--, :-:, --: (default left)"""
+    cells = [pipe_cells(r) for r in rows]
+    sep = [k for k, c in enumerate(cells) if c and all(re.fullmatch(r':?-{1,}:?', x.replace(' ', '')) for x in c)]
+    aligns = []
+    if sep:
+        for x in cells[sep[0]]:
+            x = x.replace(' ', '')
+            aligns.append('c' if x.startswith(':') and x.endswith(':') else 'r' if x.endswith(':') else 'l')
+    body = [c for k, c in enumerate(cells) if k not in sep]
+    n = max(len(c) for c in body) if body else 1
+    aligns = (aligns + ['l'] * n)[:n]
+    src = '\\begin{tabular}{|' + '|'.join(aligns) + '|}\\hline '
+    for k, c in enumerate(body):
+        c = [x.replace('&', '\\&') for x in c] + [''] * (n - len(c))
+        src += ' & '.join(c) + ' \\\\ '
+        if k == 0 and sep or k == len(body) - 1:
+            src += '\\hline '
+    return src + '\\end{tabular}'
+
+
 def load_blocks(path_or_text, spans=None):
     """Parse the content markup (see references/markup.md) from a file, or from text.
     spans: a list that receives each block's source line range (first, last + 1), 0-based, parallel to the blocks"""
@@ -2014,6 +2497,18 @@ def parse_blocks(text, spans=None):
             blocks.append(('space', float(m.group(1))))
             i += 1
             continue
+        m = re.match(r'^\[(box|row)(\s[^\]]*)?\]$', s)
+        if m:                            # [box red fill=yellow] ... [/box]; [row 2:1] ... [next] ... [/row]
+            endpara()
+            arg = (m.group(2) or '').strip()
+            blocks.append(('boxstart', box_opts(arg)) if m.group(1) == 'box' else ('rowstart', row_ratios(arg)))
+            i += 1
+            continue
+        if s in ('[/box]', '[endbox]', '[/row]', '[endrow]', '[next]'):
+            endpara()
+            blocks.append(({'[next]': 'rownext'}.get(s) or ('boxend' if 'box' in s else 'rowend'),))
+            i += 1
+            continue
         if ln.startswith('== '):
             endpara()
             blocks.append(('section', ln[3:]))
@@ -2039,6 +2534,15 @@ def parse_blocks(text, spans=None):
             endpara()
             blocks.append(('num', m.group(1), m.group(2)))
             i += 1
+            continue
+        if is_pipe_row(s):               # a Markdown table: | a | b | rows (a |---|:-:| line sets alignment)
+            endpara()
+            dstart[0] = i
+            rows = []
+            while i < len(lines) and is_pipe_row(lines[i].strip()):
+                rows.append(lines[i].strip())
+                i += 1
+            blocks.append(('display', [('center', pipe_table(rows))]))
             continue
         if ln.startswith('$$'):
             endpara()
@@ -2297,7 +2801,7 @@ def shape_blocks(blocks, seed, ids=None, look=None, cache=None):
     for bi, b in enumerate(blocks):
         k = b[0]
         if k not in CONTENT_KINDS:
-            shapes.append({'k': k, 'b': b})
+            shapes.append({'k': k, 'b': b, 'bi': bi})
             continue
         bid = ids[bi] if ids is not None else None
         ck = None
@@ -2383,87 +2887,317 @@ def squeeze(bx, width):
     return nb
 
 
-def items_from_shapes(shapes, colw, warn_squeeze=True):
-    """line breaking, squeezing, figure sizes and gaps for a column width (in x-heights).
-    Items of content blocks carry .bid (block id or None) and .li (line index within the block)."""
+SAFE = 0.3              # lines break this far (x-heights) short of the room they are drawn in
+BOX_LINE = 0.3          # a [box]'s frame stands this far inside the room around it ...
+BOX_INSET = 0.9         # ... and its content this far (on each side, per box it stands in)
+BOX_PAD_TOP = 0.5       # room above the first line in a box (its frame's top edge in it)
+BOX_PAD_BOT = 0.45      # room below its last line (the bottom edge in it)
+ROW_GAP = 1.2           # between the cells of a [row]
+MIN_ROOM = 3.0          # the narrowest room lines are broken in (boxes in boxes in a narrow cell)
+# where a block's items come from, in order (items' .start: flow() goes on from there in a column of another width)
+ST_BRK, ST_BEFORE, ST_HEAD, ST_BODY, ST_RULE, ST_AFTER = range(6)
+
+
+def items_from_shapes(shapes, colw, warn_squeeze=True, start=None):
+    """line breaking, squeezing, figure sizes and gaps for a column width (in x-heights: the lines break at colw, the
+    room they are drawn in is colw + SAFE).  Items of content blocks carry .bid (block id or None) and .li (line
+    index within the block).  Every item carries .boxes (the [box]es it stands in: (block index, options)) and .start
+    (si, (stage, n), li, boxes): where its shape's items start again from it - shape si, from that stage of the
+    block (ST_*: n is the chunk / display line it starts at), its line index li, inside those boxes.  start: go on
+    from such a point instead of from the first shape."""
     items = []
-    LEAD = STYLE['leading'] + habit_room(colw)
-    for sh in shapes:
+    si0, sub0, li0, stack0 = start if start is not None else (0, None, 0, ())
+    stack = list(stack0)
+    si = si0
+    n = len(shapes)
+    while si < n:
+        sh = shapes[si]
         k = sh['k']
+        st, c0 = (sub0 if si == si0 and sub0 is not None else (ST_BRK, 0))
+        li = li0 if si == si0 else 0
+        enter = (si, tuple(stack))
+        w = colw - 2 * BOX_INSET * len(stack)
+        if w < MIN_ROOM:
+            warn('unknown_cmd', '[box or row cell too narrow]')
+            w = MIN_ROOM
+        LEAD = STYLE['leading'] + habit_room(w)
+
+        def add(it, stage=ST_BRK, at=0, line=None):
+            it.start = (enter[0], (stage, at), li if line is None else line, enter[1])
+            it.boxes = tuple(stack)
+            items.append(it)
+            return it
+        si += 1
         if k == 'pgap':
-            items.append(Item('gap', h=0.22))
+            add(Item('gap', h=0.22))
             continue
         if k == 'space':
-            items.append(Item('gap', h=sh['b'][1]))
+            add(Item('gap', h=sh['b'][1]))
             continue
         if k == 'colbreak':
-            items.append(Item('colbreak'))
+            add(Item('colbreak'))
+            continue
+        if k == 'boxstart':
+            stack.append((sh['bi'], tuple(sorted(sh['b'][1].items()))))
+            add(Item('gap', h=BOX_PAD_TOP, sticky=True, keep=1, box_start=sh['bi']))
+            continue
+        if k == 'boxend':
+            if stack:
+                add(Item('gap', h=BOX_PAD_BOT, box_end=stack[-1][0]))
+                stack.pop()
+            continue
+        if k == 'rowstart':
+            j, d, cells, cur = si, 0, [], []
+            while j < n:
+                kj = shapes[j]['k']
+                if kj == 'rowend' and d == 0:
+                    break
+                if kj == 'rownext' and d == 0:
+                    cells.append(cur)
+                    cur = []
+                else:
+                    d += (kj == 'rowstart') - (kj == 'rowend')
+                    cur.append(shapes[j])
+                j += 1
+            cells.append(cur)
+            add(row_item(cells, sh['b'][1], w + SAFE, warn_squeeze))
+            si = j + 1
             continue
         if k not in CONTENT_KINDS:
             continue
         bid, sc = sh['bid'], sh['sc']
-        if sh['brk']:
-            items.append(Item('pagebreak' if sh['brk'] == 'page' else 'colbreak'))
-        if sh['before']:
-            items.append(Item('gap', h=sh['before']))
-        new = []
-        if k == 'section':
-            new.append(Item('gap', h=0.55 * sc))
-            for ln in break_lines(sh['chunks'], colw):
-                new.append(Item('line', line=ln, keep=3, lead=LEAD * 1.18 * sc))
-            new.append(Item('rule', h=0.3, keep=3))
-        elif k == 'subsec':
-            new.append(Item('gap', h=0.38 * sc))
-            for ln in break_lines(sh['chunks'], colw):
-                new.append(Item('line', line=ln, keep=2, lead=LEAD * 1.03 * sc))
-        elif k == 'bhead':
-            new.append(Item('gap', h=0.12 * sc))
-            for ln in break_lines(sh['chunks'], colw):
-                new.append(Item('line', line=ln, keep=2, lead=LEAD * sc))
-        elif k == 'para':
-            for ln in break_lines(sh['chunks'], colw):
-                new.append(Item('line', line=ln, keep=0, lead=LEAD * sc))
-        elif k in ('bullet', 'num'):
-            ind = sh['ind']
-            lines = break_lines(sh['chunks'], colw, indent_first=ind, indent=ind)
-            lines[0].items.insert(0, (-ind + 0.15 * sc, sh['mark']))
-            for ln in lines:
-                new.append(Item('line', line=ln, keep=0, lead=LEAD * sc))
-        elif k == 'display':
-            boxes = sh['boxes']
-            multi = any(al == 'right' for al, _ in boxes)
-            for j, (al, bx) in enumerate(boxes):
-                if multi and al == 'center':
-                    al = 'left'
-                sq = False
-                if bx.w > colw:       # too wide: squeeze horizontally (QA should flag; better to split it)
-                    bx = squeeze(bx, colw)
-                    sq = True
-                    if warn_squeeze:
-                        warn('unknown_cmd', '[display squeezed to fit column]')
-                new.append(Item('display', box=bx, align=al, pad_top=(0.35 if j == 0 else 0.3) * sc,
-                                pad_bot=(0.35 if j == len(boxes) - 1 else 0.05) * sc, squeezed=sq))
-        elif k == 'fig':
-            if 'sketch' in sh:
-                import hwcs_sketch as SK
-                bx, _ = SK.build_fit(sh['sketch'], colw * sh['frac'])
-                new.append(Item('fig', box=bx, w=bx.w, h=bx.h, file=sh['file']))
-            else:
-                im = sh['im']
-                w = colw * sh['frac']
-                h = w * im.size[1] / im.size[0]
-                new.append(Item('fig', im=im, w=w, h=h, file=sh['file']))
-        li = 0
-        for it in new:
+        if sh['brk'] and st <= ST_BRK:
+            add(Item('pagebreak' if sh['brk'] == 'page' else 'colbreak'), ST_BRK)
+        if sh['before'] and st <= ST_BEFORE:
+            add(Item('gap', h=sh['before']), ST_BEFORE)
+        new = []                         # (item, stage, n)
+        body = c0 if st == ST_BODY else 0
+        if st <= ST_BODY:
+            if k in ('section', 'subsec', 'bhead', 'para', 'bullet', 'num'):
+                chunks = sh['chunks'][body:]
+                if k in ('bullet', 'num'):
+                    ind = sh['ind']
+                    lines = break_lines(chunks, w, indent_first=ind, indent=ind)
+                    if body == 0 and lines:
+                        lines[0].items.insert(0, (-ind + 0.15 * sc, sh['mark']))
+                else:
+                    lines = break_lines(chunks, w)
+                if st <= ST_HEAD and k in ('section', 'subsec', 'bhead'):
+                    new.append((Item('gap', h={'section': 0.55, 'subsec': 0.38, 'bhead': 0.12}[k] * sc), ST_HEAD, 0))
+                keep, lead = {'section': (3, 1.18), 'subsec': (2, 1.03), 'bhead': (2, 1.0)}.get(k, (0, 1.0))
+                c = body
+                for ln in lines:
+                    new.append((Item('line', line=ln, keep=keep, lead=LEAD * lead * sc), ST_BODY, c))
+                    c += ln.nc
+            elif k == 'display':
+                boxes = sh['boxes']
+                multi = any(al == 'right' for al, _ in boxes)
+                for j in range(body, len(boxes)):
+                    al, bx = boxes[j]
+                    if multi and al == 'center':
+                        al = 'left'
+                    sq = False
+                    if bx.w > w:       # too wide: squeeze horizontally (QA should flag; better to split it)
+                        bx = squeeze(bx, w)
+                        sq = True
+                        if warn_squeeze:
+                            warn('unknown_cmd', '[display squeezed to fit column]')
+                    new.append((Item('display', box=bx, align=al, pad_top=(0.35 if j == 0 else 0.3) * sc,
+                                     pad_bot=(0.35 if j == len(boxes) - 1 else 0.05) * sc, squeezed=sq), ST_BODY, j))
+            elif k == 'fig':
+                if 'sketch' in sh:
+                    import hwcs_sketch as SK
+                    bx, _ = SK.build_fit(sh['sketch'], w * sh['frac'])
+                    new.append((Item('fig', box=bx, w=bx.w, h=bx.h, file=sh['file']), ST_BODY, 0))
+                else:
+                    im = sh['im']
+                    fw = w * sh['frac']
+                    new.append((Item('fig', im=im, w=fw, h=fw * im.size[1] / im.size[0], file=sh['file']), ST_BODY, 0))
+        if k == 'section' and st <= ST_RULE:
+            new.append((Item('rule', h=0.3, keep=3), ST_RULE, 0))
+        for it, stage, at in new:
             it.bid = bid
             it.ck = sh.get('ck')
             if it.kind != 'gap':
                 it.li = li
+            add(it, stage, at, li)
+            if it.kind != 'gap':
                 li += 1
-        items += new
-        if sh['after']:
-            items.append(Item('gap', h=sh['after']))
+        if sh['after'] and st <= ST_AFTER:
+            add(Item('gap', h=sh['after']), ST_AFTER)
     return items
+
+
+def row_item(cells, ratios, room, warn_squeeze=True):
+    """a [row]: its cells side by side, each laid out at its own width and stacked from the top; as high as the
+    tallest.  Item('row', h, cells=[(x, width, [(y, item)])]) - flow() puts its cells' items in the column"""
+    m = max(1, len(cells))
+    r = (list(ratios) + [1.0] * m)[:m] if ratios else [1.0] * m
+    tot = sum(r)
+    avail = max(room - ROW_GAP * (m - 1), (MIN_ROOM + SAFE) * m)
+    out, x, H = [], 0.0, 0.0
+    for cell, ri in zip(cells, r):
+        cw = avail * ri / tot
+        placed, y = [], 0.0
+        for it in items_from_shapes(cell, cw - SAFE, warn_squeeze):
+            if it.kind in ('colbreak', 'pagebreak') or (it.kind == 'gap' and not placed and not
+                                                       getattr(it, 'sticky', False)):
+                continue
+            placed.append((y, it))
+            y += item_height(it)
+        out.append((x, cw, placed))
+        H = max(H, y)
+        x += cw + ROW_GAP
+    return Item('row', h=H, cells=out)
+
+
+def settle(it, x, room, frames=()):
+    """the items to draw for an item put at x in a room of that width (x-heights): with .dx and .cw (where it is drawn
+    and how wide its own room is, inside its boxes) and .frames ([(box, x0, x1, options)]: where the frames of the boxes
+    it stands in go).  A [row] gives its cells' items: [(dy, item)]"""
+    fr = list(frames)
+    for lvl, (b, opts) in enumerate(it.boxes):
+        fr.append((b, x + BOX_INSET * lvl + BOX_LINE, x + room - BOX_INSET * lvl - BOX_LINE, dict(opts)))
+    d = BOX_INSET * len(it.boxes)
+    if it.kind != 'row':
+        it.dx, it.cw, it.frames = x + d, max(room - 2 * d, MIN_ROOM + SAFE), tuple(fr)
+        return [(0.0, it)]
+    out = []
+    for cx, cw, placed in it.cells:
+        for y, sub in placed:
+            out += [(y + dy, s2) for dy, s2 in settle(sub, x + d + cx, cw, fr)]
+    return out
+
+
+def flow(shapes, room, warn_squeeze=True):
+    """the items of the shapes put in columns: [[(y, item), ...], ...].  room(ci) -> (width, height, first) of
+    column ci in x-heights (first: it starts a page).  Where the next column has another width (regions), the rest
+    is laid out again at that width from the item that did not fit (a paragraph breaks into lines again from
+    there).  Drawn items get .dx, .cw and .frames (settle())."""
+    cols = [[]]
+    ends = []                    # (y, width) where each finished column ended
+    ci = 0
+    W, colh, _ = room(0)
+    items = items_from_shapes(shapes, W - SAFE, False)
+    y = 0.0
+    i = 0
+
+    def nextcol():
+        nonlocal ci, W, colh, y
+        ends.append((y, W))
+        cols.append([])
+        ci += 1
+        y = 0.0
+        w2, colh, _ = room(ci)
+        if abs(w2 - W) > 1e-9:
+            W = w2
+            if i < len(items):
+                items[i:] = items_from_shapes(shapes, W - SAFE, False, start=items[i].start)
+
+    def put(it, prev=False):
+        """put an item in the column (prev: at the end of the column before)"""
+        nonlocal y
+        y0, w0 = ends[-1] if prev else (y, W)
+        for dy, sub in settle(it, 0.0, w0):
+            cols[-2 if prev else -1].append((y0 + dy, sub))
+            if warn_squeeze and sub.kind == 'display' and getattr(sub, 'squeezed', False):
+                warn('unknown_cmd', '[display squeezed to fit column]')
+        if prev:
+            ends[-1] = (y0 + item_height(it), w0)
+        else:
+            y += item_height(it)
+
+    def need_of(i):
+        """the room item i needs to stay with what it keeps; a box's top keeps what its first item keeps too"""
+        it = items[i]
+        need = item_height(it)
+        keep = getattr(it, 'keep', 0)
+        sticky = getattr(it, 'sticky', False)
+        j = i + 1
+        c = 0
+        while j < len(items) and c < keep:
+            nx = items[j]
+            if nx.kind in ('colbreak', 'pagebreak'):
+                break
+            need += item_height(nx)
+            if nx.kind in ('line', 'display', 'fig', 'row'):
+                c += 1
+                if sticky:
+                    keep = max(keep, c + getattr(nx, 'keep', 0))
+            j += 1
+        return need
+
+    while i < len(items):
+        it = items[i]
+        if it.kind in ('colbreak', 'pagebreak'):
+            i += 1
+            if cols[-1]:
+                nextcol()
+            if it.kind == 'pagebreak':
+                while not room(ci)[2]:
+                    nextcol()
+            continue
+        sticky = getattr(it, 'sticky', False)
+        if getattr(it, 'box_end', None) is not None:      # a box's bottom room stays with its last piece
+            if cols[-1]:
+                put(it)
+            elif len(cols) > 1:
+                put(it, prev=True)                         # (a [colbreak] just before the [/box])
+            i += 1
+            continue
+        if it.kind == 'gap' and not cols[-1] and not sticky:
+            i += 1
+            continue
+        if y + need_of(i) > colh and cols[-1]:
+            nextcol()
+            if it.kind == 'gap' and not sticky:
+                i += 1
+                continue
+            it = items[i]
+        put(it)
+        i += 1
+    while len(cols) > 1 and not cols[-1]:        # room left over (a gap that did not fit) is not a column
+        cols.pop()
+    return cols
+
+
+def box_frames(col):
+    """the frames to draw in one column of placed items [(y, item)]: [(box, level, x0, x1, y0, y1, top, bottom,
+    opts)] in x-heights from the column's corner; a box broken over columns gets a frame in each, open where it goes
+    on"""
+    seen = {}
+    for y, it in col:
+        for lvl, (b, x0, x1, opts) in enumerate(getattr(it, 'frames', ())):
+            f = seen.setdefault(b, {'lvl': lvl, 'x0': x0, 'x1': x1, 'y0': y, 'y1': y, 'top': False, 'bot': False,
+                                    'opts': opts})
+            f['y0'] = min(f['y0'], y)
+            f['y1'] = max(f['y1'], y + item_height(it))
+            if getattr(it, 'box_start', None) == b:
+                f['top'] = True
+            if getattr(it, 'box_end', None) == b:
+                f['bot'] = True
+    return [(b, f['lvl'], f['x0'], f['x1'], f['y0'], f['y1'], f['top'], f['bot'], f['opts']) for b, f in seen.items()]
+
+
+def frame_box(x0, x1, y0, y1, top, bot, color, fill=None):
+    """a hand-drawn frame (x-heights, y up; y0 the top), its corners crossing a little like a hand's; open at the
+    top / bottom where the box goes on in another column.  fill: a highlighter wash inside"""
+    b = Box()
+    over = 0.16
+    if fill:
+        import hwcs_sketch as SK
+        B = SK.Builder(pen())
+        poly = np.array([(x0, y1), (x1, y1), (x1, y0), (x0, y0)], float)
+        SK.wash(B, [('base', poly)], SK.colour(fill))
+        b.items += B.box.items
+    if top:
+        b.items.append(hrule(x0 - over + rn(0.05), x1 + over + rn(0.05), y0 + rn(0.03), 1.0, color, freehand=False))
+    if bot:
+        b.items.append(hrule(x0 - over + rn(0.05), x1 + over + rn(0.05), y1 + rn(0.03), 1.0, color, freehand=False))
+    ya, yb = y0 + (over if top else 0.0), y1 - (over if bot else 0.0)
+    for x in (x0, x1):
+        b.items.append(vrule(x + rn(0.03), yb, ya, 1.0, color))
+    return b
 
 
 def build_items(blocks, colw, seed, ids=None, look=None):
@@ -2480,50 +3214,9 @@ def item_height(it):
         return it.pad_top + it.box.h + it.box.d + it.pad_bot
     if it.kind == 'fig':
         return it.h + 0.7
+    if it.kind == 'row':
+        return it.h
     return 0
-
-
-def paginate(items, colh, ncol=1):
-    """items -> columns [[(y, item), ...], ...]; ncol (columns per page) is needed for page breaks"""
-    cols = [[]]
-    y = 0.0
-    i = 0
-    n = len(items)
-    while i < n:
-        it = items[i]
-        if it.kind in ('colbreak', 'pagebreak'):
-            if cols[-1]:
-                cols.append([])
-                y = 0.0
-            if it.kind == 'pagebreak':
-                while (len(cols) - 1) % ncol:
-                    cols.append([])
-            i += 1
-            continue
-        h = item_height(it)
-        if it.kind == 'gap' and not cols[-1]:
-            i += 1
-            continue
-        need = h
-        keep = getattr(it, 'keep', 0)
-        if keep:
-            j = i + 1
-            c = 0
-            while j < n and c < keep:
-                need += item_height(items[j])
-                if items[j].kind in ('line', 'display', 'fig'):
-                    c += 1
-                j += 1
-        if y + need > colh and cols[-1]:
-            cols.append([])
-            y = 0.0
-            if it.kind == 'gap':
-                i += 1
-                continue
-        cols[-1].append((y, it))
-        y += h
-        i += 1
-    return cols
 
 
 # --------------------------------------------------------------------------- rendering
@@ -2559,14 +3252,17 @@ def stroke_change(v, k, bold):
     """source-pixel width change for a glyph drawn at k output px per source px: 'even' pen keeps the writer's one
     pen width (LIB.pen x-heights at the body size) whatever the glyph's own size or how large the writer wrote this
     variant; heavy bold is BOLD_PEN pens"""
-    if STYLE.get('pen') != 'even' or not getattr(LIB, 'pen', None):
+    if (STYLE.get('pen') != 'even' and not STYLE.get('pen_mm')) or not getattr(LIB, 'pen', None):
         return round(0.09 * v.ppu) if bold else 0.0        # the old fixed dilation (radius 0.045 x-heights)
     w = var_pen(v)
     if not w:
         return round(0.09 * v.ppu) if bold else 0.0
     q = (w / v.ppu_src) / LIB.pen                          # this variant's pen against the writer's usual one
-    target = LIB.pen * CUR_XH * (BOLD_PEN if bold else 1.0) * q ** PEN_KEEP / k
-    dw = min(max(target - w, -0.45 * w), (2.0 if bold else 1.0) * w + 1.0)
+    f = BOLD_PEN if bold else 1.0
+    target = LIB.pen * PEN_F * CUR_XH * f * q ** PEN_KEEP / k
+    hi = max((2.0 if bold else 1.0) * w, (PEN_F * f - 1.0) * 1.15 * w) + 1.0     # "pen_mm" may ask for much more
+    lo = -(0.65 if PEN_F < 1.0 else 0.45) * w
+    dw = min(max(target - w, lo), hi)
     if abs(dw) < 0.06 * w:
         return 0.0
     return round(dw * 4) / 4
@@ -2646,7 +3342,7 @@ class Canvas:
             return
         P = resample(catmull(pts, 16), 0.7) if len(pts) >= 2 else pts
         SSf = 3
-        thick, thin = it['thick'] * XH, it['thin'] * XH
+        thick, thin = it['thick'] * XH * PEN_F, it['thin'] * XH * PEN_F
         x0, y0 = int(P[:, 0].min() - thick * 2 - 3), int(P[:, 1].min() - thick * 2 - 3)
         x1, y1 = int(P[:, 0].max() + thick * 2 + 3), int(P[:, 1].max() + thick * 2 + 3)
         can = np.zeros(((y1 - y0) * SSf, (x1 - x0) * SSf), np.uint8)

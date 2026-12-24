@@ -394,7 +394,7 @@ def dry_run(blocks, cfg, geo, lib, calibrated, preview_dir=None):
     xh = RS.fit(blocks, geo, cfg, log=msgs.append)
     E.reset_warnings()
     cols, used = RS.layout(blocks, geo, xh, cfg['seed'])
-    target = int(cfg['pages']) * geo.NCOL
+    target = geo.nslots(int(cfg['pages']))
     res = {'xh_mm': round(xh, 3), 'columns': len(cols), 'columns_target': target, 'last_column_fill': round(used, 3),
            'fits': len(cols) <= target and not any('does not fit' in m for m in msgs),
            'squeezed_displays': E.WARN['unknown_cmd'].get('[display squeezed to fit column]', 0),

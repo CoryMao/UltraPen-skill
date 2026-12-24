@@ -16,7 +16,10 @@ One block per line. Consecutive plain lines join into one paragraph (like Markdo
 | `$$< latex` | display line, left-aligned |
 | `[fig name.png 0.7]` | figure at 70% of the column width; options `trim=0` (keep margins), `crop=x0,y0,x1,y1` (pixels; `tex_to_markup.py` turns `\includegraphics[trim=..,clip]` and `viewport=` into it), `hand` (traced and drawn again in the writer's pen), `notext` (with `hand`: without the picture's lettering) |
 | `[fig name.sketch 0.8]` | a figure drawn by hand from a short description, labels in the writer's handwriting ([figures.md](figures.md)) |
-| `[colbreak]` | start a new column |
+| `\| a \| b \|` rows | a table (Markdown pipe rows, one per line): every cell boxed; a `\|---\|:-:\|--:\|` line under the header draws a rule there and sets left / centre / right alignment. Cells take inline markup; `\|` inside `$...$` or written `\\|` stays in its cell |
+| `[box red fill=yellow]` … `[/box]` | a hand-drawn frame around the blocks between (colour and highlighter fill optional; `[box]` uses `colors.rule`). Boxes nest; a box that runs past a column goes on in the next, open where it is broken. `tex_to_markup.py` turns `tcolorbox` / `mdframed` / `framed` into one |
+| `[row 2:1]` … `[next]` … `[/row]` | cells side by side in the column (`[row]` equal cells, `[row 3]` three, `[row 2:1]` width ratios): figures next to each other, a table beside its text. Each cell is laid out at its own width and the row is as high as its tallest cell; a row is not broken over columns, so keep it short |
+| `[colbreak]` | start a new column (with `"regions"`: the next region) |
 | `[space 0.8]` | vertical space (in x-heights) |
 | `%% ...` | comment (ignored) |
 | blank line | paragraph break with a small gap |
@@ -42,12 +45,22 @@ Supported:
 - **Operator names:** `\max \min \argmax \argmin \lim \sup \inf \log \exp \Pr \sin`… and `\operatorname{}` / `\operatorname*{}`
 - **Text and fonts:** `\text \mathrm \mathbf \boldsymbol \mathbb{R}` (→ ℝ) `\mathcal`, and the plain TeX switches `{\rm ..} {\bf ..} {\it ..} {\cal ..}`
 - **Colour:** `\textcolor{c}{..}` and `\color{c}`
-- **Environments:** `cases`, `pmatrix bmatrix vmatrix matrix array`, `aligned gathered split`
+- **Environments:** `cases`, `pmatrix bmatrix vmatrix matrix`, `aligned gathered split`, and tables (below)
 - **Stacking:** `\overset \underset \stackrel \substack`
 - **Spacing:** `\, \; \quad \qquad \!`
 - **Symbols:** all Greek letters, and ~120 symbols — `\le \ge \ne \approx \equiv \sim \propto \to \leftarrow \Rightarrow \iff \mapsto \in \notin \subset \subseteq \cup \cap \emptyset \forall \exists \neg \wedge \vee \perp \times \div \cdot \pm \infty \partial \nabla \ell \succ \prec \oplus \otimes \circ \langle \rangle \lfloor \rfloor \lceil \rceil \dots \cdots \mid \|`…
 
 Unknown commands render their argument and are listed in `report.json` → `unknown_cmd`.
+
+**Tables** (`$$ \begin{tabular}{|l|c|} ... \end{tabular}`, one display line; `array` the same with math cells).
+The column spec counts: `l c r` alignment, `|` a vertical rule (`||` a double one), `p{3cm}` `m{..}` `b{..}` `X`
+a column that wraps its text (lengths read for a 10 pt sheet: 1 cm is about 6.6 x-heights), `*{3}{c}` repeats;
+`@{..} >{..}` are dropped. Rows: `\hline` (`\hline\hline` double), booktabs `\toprule \midrule \bottomrule`
+(top and bottom a little heavier), `\cline{2-3}` / `\cmidrule(lr){2-3}` a partial rule, `\multicolumn{2}{c}{..}`
+a cell across columns (the vertical rules it covers are left out). Every row is as high as its tallest cell; all
+rules are drawn in the writer's pen. tabular cells are text with inline markup (`$..$`, `**..**`, `[[red|..]]`,
+`\textbf{..}`, `\&`). A table wider than the column is squeezed like any display: give a long column a `p{}` width.
+`tex_to_markup.py` keeps a `.tex` tabular this way.
 
 Tips:
 - **Display width.** A display wider than the column is squeezed, and `report.json` lists it. Instead, split it over `$$` / `$$>` lines, or write `\Big[ ... \Big]` rather than `\left[ ... \right.` across lines.
@@ -68,7 +81,8 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
   "gutter_mm": 5,
   "header": {"text": "Math & Stats Cheat Sheet", "page_numbers": true, "size": 1.3, "number_size": 1.2},
                                  // no header at all (and no room kept for it): {"text": "", "page_numbers": false}
-  "column_rules": true,          // thin hand-drawn lines between columns
+  "regions": null,               // a mosaic instead of equal columns (below), e.g. "30% 2:1 / 70% 3"
+  "column_rules": true,          // thin hand-drawn lines between columns (and between regions)
   "fill_max": 0.93,              // the last column may be at most this full
   "xh_range_mm": [0.6, 3.0],     // handwriting x-height search range
   "search_steps": 14,
@@ -82,6 +96,9 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
   "bold": "highlight",           // **bold** text: "highlight" (highlighter behind normal writing), "heavy", "plain"
   "pen": "even",                 // "even": one pen width at every size (scripts, headings, rescaled variants);
                                  // "scaled": strokes grow and shrink with each glyph (the old look)
+  "pen_mm": null,                // e.g. 0.25: every stroke this wide on paper at any handwriting size (a normal
+                                 // pen writing small: the dense, inky look); null: the writer's pen, as wide
+                                 // relative to the letters as they wrote it, so small writing gets thin strokes
   "hand": {}                     // override single handwriting habits (below), e.g. {"word_space": 0.9}
 }
 ```
@@ -89,6 +106,15 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
 **No header:** `"header": {"text": "", "page_numbers": false}` draws no header line and keeps no room for it,
 so the columns start at the top margin. With either a text or page numbers the header takes its line.
 `tex_to_markup.py` sets it from `fancyhdr` (`\fancyhead`, `\thepage`) or `\pagestyle{empty}`.
+
+**Regions (a mosaic page):** `"regions"` replaces the equal columns with rectangles that the content fills
+in order, each at its own width (a paragraph that goes on into a narrower region is broken into lines again
+there). Rows as a string, top to bottom: `"30% 2:1 / 70% 3"` is a top band 30% high split 2:1, then three
+equal columns (a row without `%` shares what is left). The same as `{"rows": [{"h": 30, "cols": [2, 1]},
+{"h": 70, "cols": 3}]}`, or any rectangles `[[x, y, w, h], ...]` as fractions of the writing area (filled in
+list order). A list of these goes page by page and the last one repeats: `["30% 2:1 / 70% 3", "4"]`. Regions
+next to each other keep the gutter between them and get a hand-drawn line there (`column_rules`). `[colbreak]`
+moves on to the next region. The fit counts regions like columns (`pages` pages of them).
 
 ### Handwriting habits (`LIB/style.json`, `"hand"`)
 

@@ -60,6 +60,28 @@ def read_group(s, i):
     return s[i + 1:], len(s)
 
 
+BOX_ENVS = ('tcolorbox', 'mdframed', 'framed', 'shaded', 'fbox')
+BOX_FRAME_KEYS = ('colframe', 'linecolor', 'framecolor', 'bordercolor')
+BOX_FILL_KEYS = ('colback', 'backgroundcolor', 'bgcolor')
+
+
+def box_args(opts):
+    """tcolorbox / mdframed options -> ' red fill=yellow' for [box ...]: the frame and background colours by name
+    (red!60!black -> red); a white or near-white background is no fill"""
+    out = ''
+    kv = dict((a.strip(), b.strip()) for a, _, b in (o.partition('=') for o in opts.split(',')) if b)
+    for keys, pre in ((BOX_FRAME_KEYS, ' '), (BOX_FILL_KEYS, ' fill=')):
+        v = next((kv[k] for k in keys if k in kv), None)
+        if not v:
+            continue
+        name = v.split('!')[0].strip()
+        mix = v.split('!')[1].strip() if '!' in v else '100'
+        if name and name != 'white' and re.fullmatch(r'[A-Za-z]+', name) and not (pre == ' fill=' and
+                                                                                 mix.isdigit() and int(mix) < 3):
+            out += pre + name.lower()
+    return out
+
+
 def read_opt(s, i):
     """optional [..] at s[i] (after whitespace) -> (content or None, new index)"""
     j = i
@@ -992,6 +1014,45 @@ class Converter:
         if not inline:
             self.flush()
 
+    def table(self, env, spec, body):
+        """a tabular as one display line: the same column spec, rules and \\multicolumn, every text cell converted
+        to the sheet's inline markup (an array's cells stay math), drawn as a hand-ruled table (markup.md)"""
+        rows = []
+        for row in split_top(body, '\\\\'):
+            row = re.sub(r'^\s*\[[^\]]*\]', '', row)                    # \\[4pt]
+            rules = ''
+            while True:
+                m = re.match(r'\s*(\\(?:hline|toprule|midrule|bottomrule)\b(?:\[[^\]]*\])?|'
+                             r'\\(?:cline|cmidrule)(?:\([^)]*\))?(?:\[[^\]]*\])?\{[^}]*\})', row)
+                if not m:
+                    break
+                rules += m.group(1) + ' '
+                row = row[m.end():]
+            cells = []
+            for c in split_top(row, '&'):
+                mc = re.match(r'\s*\\multicolumn\s*', c)
+                if mc:
+                    n, q = read_arg(c, mc.end())
+                    sp, q = read_arg(c, q)
+                    content, _ = read_arg(c, q)
+                    cells.append('\\multicolumn{%s}{%s}{%s}' % (n, sp, self.cell(content, env)))
+                else:
+                    cells.append(self.cell(c, env))
+            text = ' & '.join(cells)
+            if not text.strip(' &') and not rules:
+                continue
+            rows.append((rules + text).strip())
+        src = ' \\\\ '.join(rows)
+        if env == 'array':
+            return '\\begin{array}{%s} %s \\end{array}' % (spec, src)
+        return '\\begin{tabular}{%s} %s \\end{tabular}' % (spec, src)
+
+    def cell(self, c, env):
+        if env == 'array':
+            return ' '.join(c.split())
+        t = self.inline(c.strip()).strip()
+        return re.sub(r'(?<!\\)&', r'\\&', t)
+
     def display(self, m, inline, env=None):
         if inline:
             self.para += '$' + clean_math(m) + '$'
@@ -1016,20 +1077,19 @@ class Converter:
             for ln in body.strip('\n').split('\n'):
                 if ln.strip():
                     self.lines.append('`' + ln.replace('`', "'") + '`')
-        elif env in ('tabular', 'tabular*', 'tabularx', 'array', 'longtable', 'tabu'):
+        elif env in ('tabular', 'tabular*', 'tabularx', 'tabulary', 'array', 'longtable', 'tabu'):
             k = 0
-            if env in ('tabular*', 'tabularx'):
+            if env in ('tabular*', 'tabularx', 'tabulary'):
                 _, k = read_arg(body, k)
             _, k = read_opt(body, k)
-            _, k = read_arg(body, k)
+            spec, k = read_arg(body, k)
             self.flush()
-            warn('table converted to one line per row - check layout')
-            for row in split_top(body[k:], '\\\\'):
-                row = re.sub(r'\\(hline|toprule|midrule|bottomrule|cline\{[^}]*\}|cmidrule(\([^)]*\))?\{[^}]*\})', '', row)
-                cells = [self.inline(c) for c in split_top(row, '&')]
-                cells = [c for c in cells if c.strip()]
-                if cells:
-                    self.lines.append(' · '.join(cells) + ' \\\\')
+            self.lines.append('$$ ' + self.table(env, spec, body[k:]))
+        elif env in BOX_ENVS and not inline:          # a framed box -> [box colour fill=...] ... [/box]
+            opts, k = read_opt(body, 0)
+            self.block('[box' + box_args(opts or '') + ']')
+            self.run(body[k:], inline=False)
+            self.block('[/box]')
         elif env in ('multicols', 'multicols*'):
             _, k = read_arg(body, 0)
             _, k2 = read_opt(body, k)
@@ -1040,7 +1100,7 @@ class Converter:
             self.run(body[k:], inline=inline)
         elif env in ('figure', 'figure*', 'center', 'flushleft', 'flushright', 'quote', 'quotation', 'small',
                      'footnotesize', 'scriptsize', 'tiny', 'document', 'abstract', 'samepage', 'wrapfigure',
-                     'tcolorbox', 'mdframed', 'framed', 'adjustbox', 'spacing', 'singlespace', 'landscape',
+                     'tcolorbox', 'mdframed', 'framed', 'shaded', 'adjustbox', 'spacing', 'singlespace', 'landscape',
                      'theorem', 'definition', 'lemma', 'proof', 'remark', 'example', 'note', 'block'):
             k = 0
             if env == 'wrapfigure':

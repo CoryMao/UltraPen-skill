@@ -61,6 +61,9 @@ class Geometry:
         self.ML, self.MR, self.MT, self.MB = m['left'], m['right'], m['top'], m['bottom']
         self.GUT = cfg['gutter_mm']
         self.NCOL = int(cfg['columns'])
+        self.REGIONS = parse_regions(cfg.get('regions'))      # None: NCOL equal columns
+        if self.REGIONS:
+            self.NCOL = len(self.REGIONS[0])
         hd = cfg.get('header') or {}
         self.header = bool(hd.get('text')) or bool(hd.get('page_numbers'))
         self.HEADER_MM = 7.5 if self.header else 0.0
@@ -70,9 +73,117 @@ class Geometry:
         return max(7.5, 3.6 * xh_mm) if self.header else 0.0
 
     def cols(self, xh_mm):
-        colw_mm = (self.W - self.ML - self.MR - self.GUT * (self.NCOL - 1)) / self.NCOL
-        colh_mm = self.H - self.MT - self.MB - self.header_mm(xh_mm)
+        """the size of a column (x-heights, x-heights, mm, mm): the equal columns, or the first page's first region"""
+        if self.REGIONS:
+            _, _, colw_mm, colh_mm = self.page_slots(0, xh_mm)[0]
+        else:
+            colw_mm = (self.W - self.ML - self.MR - self.GUT * (self.NCOL - 1)) / self.NCOL
+            colh_mm = self.H - self.MT - self.MB - self.header_mm(xh_mm)
         return colw_mm / xh_mm, colh_mm / xh_mm, colw_mm, colh_mm
+
+    def per_page(self, p):
+        """how many columns / regions page p has"""
+        return len(self.REGIONS[min(p, len(self.REGIONS) - 1)]) if self.REGIONS else self.NCOL
+
+    def nslots(self, pages):
+        return sum(self.per_page(p) for p in range(pages))
+
+    def page_slots(self, p, xh_mm):
+        """the columns of page p, or its regions in the order the content fills them: [(x, y, w, h)] in mm.  A
+        region's sides inside the writing area keep half the gutter, so regions side by side or one above the other
+        are a gutter apart"""
+        x, y = self.ML, self.MT + self.header_mm(xh_mm)
+        tw, th = self.W - self.ML - self.MR, self.H - self.MB - y
+        if not self.REGIONS:
+            cw = (tw - self.GUT * (self.NCOL - 1)) / self.NCOL
+            return [(x + c * (cw + self.GUT), y, cw, th) for c in range(self.NCOL)]
+        g, out = self.GUT / 2, []
+        for fx, fy, fw, fh in self.REGIONS[min(p, len(self.REGIONS) - 1)]:
+            x0 = x + fx * tw + (g if fx > 1e-6 else 0.0)
+            x1 = x + (fx + fw) * tw - (g if fx + fw < 1 - 1e-6 else 0.0)
+            y0 = y + fy * th + (g if fy > 1e-6 else 0.0)
+            y1 = y + (fy + fh) * th - (g if fy + fh < 1 - 1e-6 else 0.0)
+            out.append((x0, y0, x1 - x0, y1 - y0))
+        return out
+
+    def slot(self, ci, xh_mm):
+        """column ci of the sheet (counting on from page to page) -> (page, column on the page, (x, y, w, h) mm)"""
+        p = 0
+        while ci >= self.per_page(p):
+            ci -= self.per_page(p)
+            p += 1
+        return p, ci, self.page_slots(p, xh_mm)[ci]
+
+    def npages(self, ncols):
+        """pages needed for ncols columns"""
+        p = 0
+        while ncols > 0:
+            ncols -= self.per_page(p)
+            p += 1
+        return max(1, p)
+
+    def room(self, xh_mm):
+        """room(ci) -> (width, height, first on its page) of column ci in x-heights (E.flow)"""
+        def room(ci):
+            p, c, (_, _, w, h) = self.slot(ci, xh_mm)
+            return w / xh_mm, h / xh_mm, c == 0
+        return room
+
+
+def parse_regions(spec):
+    """config "regions" -> page templates [[(x, y, w, h) as fractions of the writing area], ...] (the last repeats).
+    A template: a list of [x, y, w, h] rectangles (filled in that order); or rows written as a string, top to bottom
+    separated by "/", each "[height%] widths" with widths "2:1" (ratios) or "3" (equal columns), e.g.
+    "35% 2:1 / 65% 3"; or {"rows": [{"h": 35, "cols": [2, 1]}, {"h": 65, "cols": 3}]}.  A list of templates goes
+    page by page."""
+    if not spec:
+        return None
+
+    def rows(rs):
+        rs = [r for r in rs if r is not None]
+        hs = [float(r[0]) if r[0] is not None else None for r in rs]
+        known = sum(h for h in hs if h is not None)
+        free = sum(1 for h in hs if h is None)
+        hs = [h if h is not None else max(0.0, 100.0 - known) / free if free else 0 for h in hs]
+        tot = sum(hs) or 1.0
+        out, y = [], 0.0
+        for h, (_, ws) in zip(hs, rs):
+            x, ws = 0.0, [float(v) for v in ws]
+            for wv in ws:
+                out.append((x, y, wv / sum(ws), h / tot))
+                x += wv / sum(ws)
+            y += h / tot
+        return out
+
+    def row_text(t):
+        t = t.strip()
+        if not t:
+            return None
+        h = None
+        parts = t.split()
+        if parts[0].endswith('%'):
+            h, parts = float(parts[0][:-1]), parts[1:]
+        w = ''.join(parts) or '1'
+        ws = [float(v) for v in w.split(':')] if ':' in w else [1.0] * max(1, int(float(w)))
+        return (h, ws)
+
+    def template(t):
+        if isinstance(t, str):
+            return rows([row_text(r) for r in t.split('/')])
+        if isinstance(t, dict):
+            return rows([(r.get('h'), [1.0] * int(r['cols']) if isinstance(r.get('cols', 1), (int, float))
+                          else r['cols']) for r in t.get('rows', [])])
+        return [tuple(float(v) for v in r) for r in t]
+
+    if isinstance(spec, (str, dict)) or (spec and isinstance(spec[0], (list, tuple)) and spec[0] and
+                                         isinstance(spec[0][0], (int, float))):
+        spec = [spec]
+    out = [template(t) for t in spec]
+    for t in out:
+        for r in t:
+            if len(r) != 4 or r[2] <= 0 or r[3] <= 0:
+                raise SystemExit(f'config "regions": a region is [x, y, w, h] (fractions of the writing area), got {r}')
+    return out
 
 
 def shape(blocks, seed, ids=None, look=None, cache=None):
@@ -83,17 +194,16 @@ def shape(blocks, seed, ids=None, look=None, cache=None):
 def layout(blocks, geo, xh_mm, seed, ids=None, look=None, shapes=None, final=True):
     """columns of placed items for this x-height.  shapes: from shape() (reused by the fit: the shaping does not
     depend on the x-height); final: count squeezed displays as warnings (the fit's tries do not)"""
-    colw, colh, _, _ = geo.cols(xh_mm)
     if shapes is None:
         shapes = shape(blocks, seed, ids, look)
-    items = E.items_from_shapes(shapes, colw - 0.3, warn_squeeze=final)
-    cols = E.paginate(items, colh, geo.NCOL)
-    used = (cols[-1][-1][0] + E.item_height(cols[-1][-1][1])) / colh if cols and cols[-1] else 0
+    room = geo.room(xh_mm)
+    cols = E.flow(shapes, room, warn_squeeze=final)
+    used = max(y + E.item_height(it) for y, it in cols[-1]) / room(len(cols) - 1)[1] if cols and cols[-1] else 0
     return cols, used
 
 
 def fit(blocks, geo, cfg, log=print, ids=None, look=None, shapes=None):
-    target = int(cfg['pages']) * geo.NCOL
+    target = geo.nslots(int(cfg['pages']))
     lo, hi = cfg['xh_range_mm']
     best = None
     if shapes is None:
@@ -170,7 +280,7 @@ def item_risk(it):
     return dict(sorted(src.items())), ''.join(gen), depth, sorted(marks)
 
 
-HEADER_KEY, RULES_KEY, LOOSE_KEY = 1 << 30, (1 << 30) + 1, (1 << 30) + 2
+HEADER_KEY, RULES_KEY, LOOSE_KEY, BOX_KEY = 1 << 30, (1 << 30) + 1, (1 << 30) + 2, (1 << 30) + 3
 
 
 CHECK_DPI = 200          # qa.find_collisions draws at this resolution; a render at it checks itself
@@ -181,7 +291,8 @@ def item_key(it, XH, colw, rs):
     of the block's items it is, the size and column width, and the render seed; None if it cannot be kept"""
     if it.ck is None or it.kind not in ('line', 'rule', 'display', 'fig'):
         return None
-    return (it.ck, it.kind, it.li, round(XH, 9), round(colw, 9), rs)
+    part = (it.start[1], it.line.nc) if it.kind == 'line' else None     # where a paragraph went on (regions)
+    return (it.ck, it.kind, it.li, part, round(XH, 9), round(colw, 9), rs, round(E.PEN_F, 9))
 
 
 def draw_pages(cols, geo, cfg, xh_mm, dpi, placed=None, cache=None, check=None):
@@ -194,22 +305,24 @@ def draw_pages(cols, geo, cfg, xh_mm, dpi, placed=None, cache=None, check=None):
     (qa.find_collisions' findings), when dpi is CHECK_DPI."""
     PXMM = dpi / 25.4
     XH = xh_mm * PXMM
+    E.set_pen_scale(xh_mm)
     colw, colh, colw_mm, colh_mm = geo.cols(xh_mm)
     W, H = int(round(geo.W * PXMM)), int(round(geo.H * PXMM))
-    npages = max(1, math.ceil(len(cols) / geo.NCOL))
+    npages = geo.npages(len(cols))
     rs = int(cfg['render_seed'])
     hd = cfg.get('header') or {}
     loose = n = 0
     checking = check is not None and dpi == CHECK_DPI
     col = Collisions(geo, xh_mm, dpi, H) if checking else None
-    col_top = (geo.MT + geo.header_mm(xh_mm)) * PXMM
+    ci = 0
     for p in range(npages):
         cv = E.Canvas(W, H, XH)
         dkey = None
         if cache is not None:     # the page's header and column rules depend on these only
-            dkey = ('page', p, round(XH, 9), W, H, rs, repr(sorted(E.HAND.items())), json.dumps(E.STYLE, sort_keys=True,
+            dkey = ('page', p, round(XH, 9), round(E.PEN_F, 9), W, H, rs, repr(sorted(E.HAND.items())), json.dumps(E.STYLE, sort_keys=True,
                     default=str), id(E.LIB), getattr(E.LIB, 'stamp', None), json.dumps(hd, sort_keys=True),
-                    bool(cfg.get('column_rules', True)), geo.ML, geo.MR, geo.MT, geo.MB, geo.GUT, geo.NCOL)
+                    bool(cfg.get('column_rules', True)), geo.ML, geo.MR, geo.MT, geo.MB, geo.GUT, geo.NCOL,
+                    repr(geo.REGIONS))
         deco = cache.get(dkey) if dkey is not None else None
         if deco is None:
             rec = E.Recorder(XH)
@@ -218,18 +331,25 @@ def draw_pages(cols, geo, cfg, xh_mm, dpi, placed=None, cache=None, check=None):
             if dkey is not None:
                 cache.put(dkey, deco)
         cv.paste(deco, 0, 0)
-        for c in range(geo.NCOL):
-            ci = p * geo.NCOL + c
+        for c, (sx, sy, sw, sh) in enumerate(geo.page_slots(p, xh_mm)):
             if ci >= len(cols):
-                continue
-            x0 = column_x0(geo, c, colw_mm) * PXMM
-            ox = int(round(x0))
-            for (y, it) in cols[ci]:
+                break
+            col_items = cols[ci]
+            ci += 1
+            x0 = sx * PXMM
+            col_top = sy * PXMM
+            for fb, lvl, fx0, fx1, fy0, fy1, ftop, fbot, fo in E.box_frames(col_items):
+                E.keyed(rs, BOX_KEY, fb, p, c)                  # [box] frames: drawn first, the writing over them
+                fr = E.frame_box(fx0, fx1, -(fy0 + 0.2), -(fy1 - 0.25), ftop, fbot,
+                                 E.color_by_name(fo['color']) if fo.get('color') else E.C('rule'), fo.get('fill'))
+                cv.draw_box(fr, x0, col_top)
+            for (y, it) in col_items:
                 if it.kind == 'gap':
                     continue
+                ox = int(round(x0 + it.dx * XH))
                 Y0 = col_top + y * XH
                 oy = int(round(Y0))
-                key = item_key(it, XH, colw, rs) if cache is not None else None
+                key = item_key(it, XH, it.cw, rs) if cache is not None else None
                 got = cache.get(key) if key is not None else None
                 if got is None:
                     if it.kind in ('line', 'rule'):
@@ -239,7 +359,7 @@ def draw_pages(cols, geo, cfg, xh_mm, dpi, placed=None, cache=None, check=None):
                             E.keyed(rs, LOOSE_KEY, loose)
                             loose += 1
                     rec = E.Recorder(XH)
-                    bend = draw_item(rec, it, 0.0, 0.0, XH, colw)
+                    bend = draw_item(rec, it, 0.0, 0.0, XH, it.cw)
                     got = {'r': rec.raster(), 'bend': bend}
                     if key is not None:
                         cache.put(key, got)
@@ -247,9 +367,9 @@ def draw_pages(cols, geo, cfg, xh_mm, dpi, placed=None, cache=None, check=None):
                 if col is not None and it.kind in ('line', 'display'):
                     if 'ink' not in got:
                         got['ink'] = got['r'].ink()
-                    col.add(got['ink'], n, p + 1, c + 1, ox, oy, it)
+                    col.add(got['ink'], n, p + 1, c + 1, ox, oy, it, int(round(x0)), sw * PXMM)
                 if placed is not None:
-                    placed.append(place_record(it, got, p, c, ox, oy, PXMM, colw_mm, xh_mm))
+                    placed.append(place_record(it, got, p, c, ox, oy, PXMM, it.cw * xh_mm, xh_mm))
                 n += 1                                       # the item's index in report.json 'items'
         yield cv.compose()
     if cache is not None:
@@ -278,7 +398,20 @@ def page_decoration(cv, p, geo, cfg, xh_mm, PXMM, XH, colw_mm, colh_mm, rs, hd):
         r = E.Box()
         r.items.append(E.hrule(0, (geo.W - geo.ML - geo.MR) * PXMM / XH, 0, 1.0, E.C('rule'), freehand=False))
         cv.draw_box(r, geo.ML * PXMM, rule_y)
-    if cfg.get('column_rules', True):
+    if cfg.get('column_rules', True) and geo.REGIONS:
+        for k, (a, b, vertical, at, s0, s1) in enumerate(region_rules(geo.page_slots(p, xh_mm), geo.GUT)):
+            E.keyed(rs, RULES_KEY, p, k + 1)
+            ys, xsj = E.slide((s1 - s0) * PXMM / XH, E.HAND['line_slide'], E.HAND['drift_len'])
+            sb = E.Box()
+            if vertical:
+                sb.items.append(E.stroke_item([(float(a_), -float(b_)) for a_, b_ in zip(xsj, ys)], E.pen(), E.pen(),
+                                              E.C('rule')))
+                cv.draw_box(sb, at * PXMM, s0 * PXMM)
+            else:
+                sb.items.append(E.stroke_item([(float(b_), float(a_)) for a_, b_ in zip(xsj, ys)], E.pen(), E.pen(),
+                                              E.C('rule')))
+                cv.draw_box(sb, s0 * PXMM, at * PXMM)
+    elif cfg.get('column_rules', True):
         for c in range(1, geo.NCOL):
             E.keyed(rs, RULES_KEY, p, c)
             xs = (column_x0(geo, c, colw_mm) - geo.GUT / 2) * PXMM
@@ -287,6 +420,26 @@ def page_decoration(cv, p, geo, cfg, xh_mm, PXMM, XH, colw_mm, colh_mm, rs, hd):
             sb.items.append(E.stroke_item([(float(a), -float(b)) for a, b in zip(xsj, ys)], E.pen(), E.pen(),
                                           E.C('rule')))
             cv.draw_box(sb, xs, rule_y + 0.6 * XH)
+
+
+def region_rules(slots, gut):
+    """the lines between regions side by side or one above the other (a gutter apart, overlapping): [(i, j,
+    vertical, x or y, from, to)] in mm"""
+    out = []
+    tol = 0.35 * gut + 0.3
+    for i, (ax, ay, aw, ah) in enumerate(slots):
+        for j, (bx, by, bw, bh) in enumerate(slots):
+            if i == j:
+                continue
+            if abs(bx - (ax + aw) - gut) < tol:                    # b right of a
+                lo, hi = max(ay, by), min(ay + ah, by + bh)
+                if hi - lo > 1.0:
+                    out.append((i, j, True, ax + aw + gut / 2, lo - 0.5, hi + 0.5))
+            if abs(by - (ay + ah) - gut) < tol:                    # b below a
+                lo, hi = max(ax, bx), min(ax + aw, bx + bw)
+                if hi - lo > 1.0:
+                    out.append((i, j, False, ay + ah + gut / 2, lo - 0.5, hi + 0.5))
+    return out
 
 
 def place_record(it, got, p, c, ox, oy, PXMM, colw_mm, xh_mm):
@@ -323,22 +476,20 @@ class Collisions:
     def __init__(self, geo, xh_mm, dpi, H):
         self.geo, self.PXMM = geo, dpi / 25.4
         self.XH = xh_mm * self.PXMM
-        self.colw, _, self.colw_mm, _ = geo.cols(xh_mm)
         self.margin = int(2.5 * self.XH) + 4
         self.edge = max(2, int(0.35 * self.PXMM))
         self.H = H
         self.strips, self.issues = {}, []
 
-    def add(self, ink, k, page, colno, ox, oy, it):
-        """ink: (x0, y0, mask) of item k (its index in report.json 'items') drawn with its origin at (ox, oy)"""
+    def add(self, ink, k, page, colno, ox, oy, it, cx0, cw_px):
+        """ink: (x0, y0, mask) of item k (its index in report.json 'items') drawn with its origin at (ox, oy) in the
+        column (region) whose left edge is at cx0, cw_px wide"""
         if ink is None:
             return
         X0, Y0, m = ink
         key = (page, colno)
-        cx0 = int(round(column_x0(self.geo, colno - 1, self.colw_mm) * self.PXMM))
         if key not in self.strips:
-            self.strips[key] = [np.zeros((self.H + 2 * self.margin, int(self.colw * self.XH) + 2 * self.margin + 2),
-                                         bool), None]
+            self.strips[key] = [np.zeros((self.H + 2 * self.margin, int(cw_px) + 2 * self.margin + 2), bool), None]
         strip, above = self.strips[key]
         text = item_text(it)[:120]
         sx, sy = cx0 - self.margin, oy + Y0 + self.margin           # strip coordinates of the mask's corner
@@ -354,8 +505,8 @@ class Collisions:
                                     'text': text, 'above': above})
             strip[b0:b1, a0:a1] |= sub
         self.strips[key][1] = text
-        right = cx0 + int(self.colw * self.XH) + self.edge          # page x of the column's edges
-        left = cx0 - self.edge
+        right = ox + int(it.cw * self.XH) + self.edge          # page x of the edges of its room (column, box, cell)
+        left = ox - self.edge
         cnt = m.sum(axis=0)
         gx = ox + X0 + np.arange(w)
         if cnt[gx >= right].sum() > 20:

@@ -68,6 +68,7 @@ full proofread when asked.
 | long bracketed equations broken across lines with gaps | `\left[ ... \right.` splits | single-line `\Big[ ... \Big]`, plus a positive gap for continuation lines |
 | page header collides with the first heading at large sizes | fixed header height | header height scales with the x-height |
 | table rows or forced `\\` merged into one paragraph | markup joins lines | `text \\` hard break (converter emits it) |
+| a table came out as plain rows of words, no rules, columns not aligned | `array` ignored its column spec and `\hline`; the converter wrote a `tabular` as one line per row | tables drawn with their rules, alignment and row heights; the converter keeps a `tabular` (markup.md, Tables) |
 
 ## Library pitfalls (check per user)
 

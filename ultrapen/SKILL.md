@@ -197,7 +197,7 @@ airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.
    column edge): fix every one. The notes (synthetic stand-ins, small size, library check not done
    or undecided) are for you to judge.
 2. View the **spot crops** it lists (`hwcs/out/qa/spot*.png`, 4: places with problems first, then
-   the riskiest places: squeezed formulas, matrices, cases, stand-in glyphs, deep nesting; then the
+   the riskiest places: squeezed formulas, matrices, tables, cases, stand-in glyphs, deep nesting; then the
    busiest formulas): misplaced sub/superscripts, unbalanced brackets, a glyph that reads wrong,
    letters that jump up or down or change size within a word. Compare with the original.
 3. Fix, then render again:
@@ -212,7 +212,13 @@ airy for a dense sheet, cap it in `config.json`, e.g. `"hand": {"word_space": 0.
    - strokes: every glyph is drawn with the writer's one pen width whatever its size (`"pen":
      "even"`); `**bold**` text gets a highlighter stroke behind normal writing (`"bold":
      "highlight"`; `"heavy"` thickens the strokes instead, `"plain"` drops it). Black-and-white
-     print: the highlighter prints light grey; `"bold": "heavy"` may read better.
+     print: the highlighter prints light grey; `"bold": "heavy"` may read better. At a small size the
+     strokes get thin with the letters; `"pen_mm": 0.25` keeps a normal pen's width instead (the inky look
+     of a hand-written dense sheet); above about a third of the x-height small letters fill in.
+   - a very dense sheet (one page packed like a hand-written exam sheet): `"pen_mm"` as above, small
+     margins and gutter, no header, `"leading"` about 2.4; frame key results with `[box red]` ...
+     `[/box]`, put small figures or a table next to text with `[row]` ... `[next]` ... `[/row]`, and
+     lay the page out as a mosaic with `"regions": "30% 2:1 / 70% 3"` (references/markup.md).
 4. The user reads the final pages (they know the content best); fix what they report the same way.
    A full proofread on request: `qa.py tiles --report hwcs/out/report.json`. The checklist is in
    [references/pitfalls.md](references/pitfalls.md).
