@@ -17,6 +17,9 @@
                                                     x-heights (+ higher, - lower), scale a size factor; kept
   libtool.py add-synth LIB --chars "..." | --missing CHARS_FILE   synthetic brush fallback glyphs
   libtool.py add-font LIB FONT.ttf [--chars ...] [--variants 3]    import a handwriting font (e.g. Calligraphr)
+             [--chars-from content.md] [--missing] [--standin]      ... the characters of a text (those the
+                                                    library lacks), as stand-ins: not the writer's hand, listed
+                                                    by the checks (e.g. Chinese from an open handwriting font)
   libtool.py merge   OUT LIB1 LIB2 ...              combine libraries
   libtool.py zip     LIB OUT.zip                    package for reuse in a later session
 """
@@ -125,8 +128,14 @@ def cmd_add_font(a):
     font = ImageFont.truetype(a.font, a.size)
     A, base = render_font_glyph(font, 'x', a.size)
     ys = np.where(A.max(1) > 0.3)[0]
-    ppu = float(ys.max() + 1 - ys.min())
+    ppu = float(ys.max() + 1 - ys.min()) if len(ys) else a.size / 2.1      # a font without Latin: Han ~1.7 x-heights
     chars = a.chars or ''.join(CS.ALL_CHARS)
+    if a.chars_from:
+        chars = ''.join(ch for ch in open(a.chars_from, encoding='utf-8').read() if not ch.isspace())
+    if a.missing and os.path.exists(os.path.join(a.lib, 'index.json')):
+        have = {g['ch'] for g in HL.load_index(a.lib)['glyphs'] if g.get('on', True)}
+        chars = ''.join(ch for ch in chars if ch not in have)
+    src, note = ('Y', 'stand-in font') if a.standin else ('O', 'font')
     W = HL.LibraryWriter(a.lib)
     n = 0
     try:
@@ -144,10 +153,10 @@ def cmd_add_font(a):
             B = A
             if v:          # copies differ in stroke weight only: glyph shapes are never warped
                 B = cv2.dilate(B, np.ones((2, 2), np.uint8)) if v % 2 else cv2.erode(B, np.ones((2, 2), np.uint8))
-            W.add(ch, B, base, ppu, 'O', note=f'font {os.path.basename(a.font)}')
+            W.add(ch, B, base, ppu, src, note=f'{note} {os.path.basename(a.font)}')
             n += 1
     W.save()
-    print(f'added {n} font glyphs (x-height {ppu:.0f}px)')
+    print(f'added {n} {note} glyphs (x-height {ppu:.0f}px)')
 
 
 def cmd_merge(a):
@@ -195,6 +204,8 @@ def main():
     p.add_argument('--variants', type=int, default=3)
     p = sp.add_parser('add-font'); p.add_argument('lib'); p.add_argument('font'); p.add_argument('--chars')
     p.add_argument('--variants', type=int, default=3); p.add_argument('--size', type=int, default=160)
+    p.add_argument('--chars-from'); p.add_argument('--missing', action='store_true')
+    p.add_argument('--standin', action='store_true')
     p = sp.add_parser('merge'); p.add_argument('out'); p.add_argument('libs', nargs='+')
     p = sp.add_parser('zip'); p.add_argument('lib'); p.add_argument('out')
     a = ap.parse_args()

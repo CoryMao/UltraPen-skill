@@ -179,6 +179,21 @@ The editor has sliders for the nine most used; set the rest by asking the agent 
 | `line_slide` | 画线的起伏<br>drawn line slide | 0.14 | 画出来的线（分割线、分数线、上横线）沿着长度上下滑动的幅度（x 高）。0 是直线。<br>How far drawn lines (rules, fraction bars, overlines) slide up and down along their length (x-heights). 0 = straight. |
 | `math_play` | 公式的随机变化<br>math play | 0.05 | 公式里每个排版数值（上标抬高、下标下沉、大小、间隙）每次随机变一点的幅度（相对）。0 表示同一个公式写两遍完全一样。<br>Relative noise on every math layout value (raises, drops, sizes, gaps) each time it is used. 0 = a formula written twice looks exactly the same. |
 
+**公式：字本身 / Formulas: the glyphs themselves**
+
+| 参数 Key | 名称 Name | 默认 Default | 说明 Meaning |
+|---|---|---|---|
+| `math_size` | 公式的大小<br>formula size | 1 | 公式相对周围文字的大小。1 一样大，0.9 小 10%。<br>Size of formulas relative to the text around them. 1 is the same, 0.9 is 10% smaller. |
+| `math_width_scale` | 公式的字宽<br>formula glyph width | - | 公式里的字横向拉宽或压窄的比例。空着：和文字一样。<br>Horizontal scale of the glyphs in formulas. Empty: as in the text. |
+| `math_slant` | 公式的倾斜<br>formula slant | - | 公式里的字额外倾斜多少（倾斜角的正切）。很多人写公式比写句子更直。空着：和文字一样。<br>Extra lean of the glyphs in formulas (tangent of the angle). Many people write formulas more upright than sentences. Empty: as in the text. |
+| `math_letter_space` | 公式的字间距<br>formula letter space | - | 公式里每个字后面额外多空的宽度（x 高）。空着：和文字一样。<br>Extra space after every glyph in formulas (x-heights). Empty: as in the text. |
+| `math_jit_size` | 公式的大小起伏<br>formula size wobble | - | 公式里每个字随机变大变小的幅度。空着：和文字一样。<br>How much each glyph in a formula randomly grows or shrinks. Empty: as in the text. |
+| `math_jit_width` | 公式的宽窄起伏<br>formula width wobble | - | 公式里每个字随机变宽变窄的幅度。空着：和文字一样。<br>How much each glyph in a formula randomly gets wider or narrower. Empty: as in the text. |
+| `math_jit_y` | 公式的上下跳动<br>formula bounce | - | 公式里每个字随机偏离基线上下的幅度（x 高）。空着：和文字一样。<br>How far each glyph in a formula randomly sits above or below the baseline (x-heights). Empty: as in the text. |
+| `math_jit_rot` | 公式的随机转角<br>formula rotation | - | 公式里每个字随机转一点的角度（度）。空着：和文字一样。<br>How much each glyph in a formula is randomly turned (degrees). Empty: as in the text. |
+| `math_jit_shear` | 公式的随机斜度<br>formula slant wobble | - | 公式里每个字随机多斜或少斜的幅度（正切）。空着：和文字一样。<br>How much each glyph in a formula randomly leans more or less (tangent). Empty: as in the text. |
+| `math_jit_space` | 公式字间距的随机变化<br>formula letter space wobble | - | 公式里每个字后面的空隙随机多一点或少一点的幅度（x 高）。空着：和文字一样。<br>How much the gap after each glyph in a formula varies at random (x-heights). Empty: as in the text. |
+
 **公式：上下标 / Formulas: sub- and superscripts**
 
 | 参数 Key | 名称 Name | 默认 Default | 说明 Meaning |
@@ -204,6 +219,8 @@ The editor has sliders for the nine most used; set the rest by asking the agent 
 |---|---|---|---|
 | `rel_space` | 关系符号两边的空<br>space around relations | 0.42 | = ≤ → ∈ 这类符号两边各空多宽（x 高）。调大公式更舒展。<br>Space on each side of = ≤ → ∈ and similar (x-heights). Larger spreads formulas out. |
 | `bin_space` | 运算符两边的空<br>space around operators | 0.32 | + − × 这类符号两边各空多宽（x 高）。<br>Space on each side of + − × and similar (x-heights). |
+| `inline_rel_space` | 行内公式：关系符号两边的空<br>inline: space around relations | - | 写在文字行里的公式，等号、不等号两边空多宽（x 高）。空着：和单独成行的公式一样。<br>Space around = and other relations of a formula in a line of text (x-heights). Empty: as in displays. |
+| `inline_bin_space` | 行内公式：运算符两边的空<br>inline: space around operators | - | 写在文字行里的公式，加号、减号两边空多宽（x 高）。空着：和单独成行的公式一样。<br>Space around + and - of a formula in a line of text (x-heights). Empty: as in displays. |
 | `punct_space` | 公式里标点后的空<br>space after punctuation | 0.3 | 公式里逗号、分号后面空多宽（x 高）。<br>Space after commas and semicolons in formulas (x-heights). |
 | `op_space` | 函数名旁的空<br>space around function names | 0.22 | sin、max、log 这类函数名和旁边的字之间空多宽（x 高）。<br>Space between function names such as sin, max, log and their neighbours (x-heights). |
 
@@ -253,8 +270,12 @@ editor's sliders; you can also ask the agent.
 1. 引擎默认值（上表"默认"列）/ the engine defaults (the table's Default column);
 2. 字库校准：`calibrate.py` 从你写的句子和公式量出来，存在 `LIB/style.json` / your library's calibration
    (`LIB/style.json`, measured by `calibrate.py`);
-3. `config.json` 的 `"hand"`，例如 / in `config.json`: `"hand": {"word_space": 0.8, "script_scale": 0.7}`;
-4. 编辑器滑块、或者对 AI 说"字写紧一点"，都会变成 `edits.json` 里的一条 / the editor's sliders, or telling
+3. 以中文为主的纸：`config.json` 的 `"mixed"` 给英文和行内公式的词间距、起伏设上限 / on a sheet mainly in
+   Chinese, `"mixed"` in `config.json` limits the word space and wobble of English and inline formulas
+   ([markup.md](markup.md));
+4. `config.json` 的 `"hand"`，例如 / in `config.json`: `"hand": {"word_space": 0.8, "script_scale": 0.7}`；公式也可以
+   写进 / formulas also in `"math"`: `{"slant": 0, "size": 0.95}`;
+5. 编辑器滑块、或者对 AI 说"字写紧一点"，都会变成 `edits.json` 里的一条 / the editor's sliders, or telling
    the agent "write a bit tighter", become one op in `edits.json`:
    `{"op": "hand", "set": {"word_space": 0.5}}`。
 

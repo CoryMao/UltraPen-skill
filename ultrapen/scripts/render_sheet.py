@@ -538,8 +538,7 @@ def draw_item(cv, it, x0, Y0, XH, colw, tilt=None, drift=None):
     drift: none).  Returns (tilt, drift) for a line, else None."""
     if it.kind == 'line':
         ln = it.line
-        h = E.item_height(it)
-        base = Y0 + (h - max(E.NOM_DEP, ln.dep) - 0.12) * XH
+        base = Y0 + E.line_base(it) * XH
         if tilt is None:
             slope = E.rn(E.HAND['line_tilt'])
             drift = [round(d, 4) for d in E.line_drift([ln.indent + xx + b.w / 2 for xx, b in ln.items])]
@@ -628,21 +627,37 @@ def write_pdf(paths, pdf_path, dpi):
     doc.save(pdf_path, garbage=1, deflate=True, deflate_images=True)
 
 
-def setup(args_cfg, library, figures, content_path, calibrated=True, edits=None, spans=None, lib=None):
-    """load config, library and blocks; edits: an edits document (hwcs_edit.load_edits) whose 'hand' ops apply;
-    lib: the library already loaded (E.Lib of library)"""
-    cfg = load_cfg(args_cfg)
+def apply_habits(cfg, lib, text, calibrated=True, edits=None):
+    """the style of the sheet and the habits it is written with.  Later ones win: measured (LIB/style.json), limits
+    for English and formulas on a sheet mainly in Chinese (text: its content), "neat", "hand" and "math" in
+    config.json, 'hand' edits"""
     E.set_style(cfg)
-    E.set_library(lib if lib is not None else E.Lib(library), calibrated=calibrated)   # + LIB/style.json habits
+    E.set_library(lib, calibrated=calibrated)
+    if calibrated:
+        E.measured_layout(getattr(lib, 'layout', None), cfg)
+    lim = E.STYLE['mixed']['limit']
+    if lim is True or (lim == 'auto' and E.mainly_chinese(text)):
+        E.limit_mixed()                                         # English and formulas between Chinese characters
     neat = min(1.0, max(0.0, float(cfg.get('neat') or 0.0)))
     if neat:                                                    # tidier than measured: less size/height wobble
         for k in NEAT_KEYS:
             E.HAND[k] = E.HAND[k] * (1.0 - neat)
-    if cfg.get('hand'):                                         # manual overrides from config.json
-        E.HAND.update({k: v for k, v in cfg['hand'].items() if k in E.DEFAULT_HAND})
+            if E.HAND.get('math_' + k) is not None:             # formulas have their own
+                E.HAND['math_' + k] *= 1.0 - neat
+        for k in ('jit_size', 'jit_y'):                         # Chinese characters have their own
+            E.STYLE['cjk'][k] = E.STYLE['cjk'][k] * (1.0 - neat)
+    E.override_hand(cfg.get('hand'))                            # manual overrides from config.json
+    E.override_hand(E.math_params(cfg.get('math')))
     if edits:                                                   # 'hand' edits: global writing habits
-        E.HAND.update({k: (v if isinstance(E.DEFAULT_HAND[k], str) else float(v))
-                       for k, v in HE.hand_set(edits).items() if k in E.DEFAULT_HAND})
+        E.override_hand(HE.hand_set(edits))
+
+
+def setup(args_cfg, library, figures, content_path, calibrated=True, edits=None, spans=None, lib=None):
+    """load config, library and blocks; edits: an edits document (hwcs_edit.load_edits) whose 'hand' ops apply;
+    lib: the library already loaded (E.Lib of library)"""
+    cfg = load_cfg(args_cfg)
+    apply_habits(cfg, lib if lib is not None else E.Lib(library), open(content_path, encoding='utf-8').read(),
+                 calibrated, edits)
     figs = [d for d in (figures or [])] + [os.path.dirname(os.path.abspath(content_path)),
                                             os.path.join(os.path.dirname(os.path.abspath(content_path)), 'figures')]
     E.FIG_DIRS[:] = figs

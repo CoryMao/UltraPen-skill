@@ -17,8 +17,8 @@ python3 $S/plan_template.py --content hwcs/content.md --config hwcs/config.json 
   but not formulas: re-type every `%% CHECK-MATH` paragraph from the page images.
 - Set `"paper": "A4"` or `"Letter"` in `hwcs/config.json` (the user's answer, whatever the
   original used). `plan_template.py --paper` overrides it for the template alone.
-- `--extra "chars"` adds characters the sheet does not use yet. `--sentences N` / `--formulas N`
-  change how many lines to copy.
+- `--extra "chars"` adds characters the sheet does not use yet. `--sentences N`, `--mixed N` (lines that
+  mix Chinese and English) and `--formulas N` change how many lines to copy.
 - Keep `hwcs/template/template_layout.json` (extraction needs it) and `plan.json` (what was asked
   and why).
 

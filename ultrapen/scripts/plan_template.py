@@ -34,6 +34,7 @@ sys.path.insert(0, HERE)
 import hwcs_charset as CS
 import hwcs_engine as E
 import hwcs_lib as HL
+import hwcs_mixed as MX
 import make_template as MT
 import render_sheet as RS
 
@@ -43,10 +44,13 @@ COMMON, FREQUENT = 25, 200             # occurrences on the sheet for the 2nd / 
 NOT_HANDWRITTEN = set('YGO')            # synthetic, image-generated, font glyphs
 # characters the engine draws with the same handwritten glyph (only one of them is asked for)
 SAME_GLYPH = {'∏': 'Π', '∑': 'Σ', '∆': 'Δ', '•': '·', '⋅': '·', 'ϵ': 'ε', '⇔': '⟺', 'ϕ': 'φ'}
-SECONDS = {'box': 4, 'sentence': 15, 'formula': 25}
+# with --sdt, simplified Chinese characters asked for, the most frequent ones first; SDT writes the others
+HAN_REFS = {'quick': 20, 'standard': 60, 'thorough': 120}
+SECONDS = {'box': 4, 'sentence': 15, 'mixed': 22, 'formula': 25}
 JITTER = ('word_space_jitter', 'jit_size', 'jit_width', 'jit_y', 'jit_rot', 'jit_shear', 'jit_space', 'word_dy',
           'word_shear', 'word_size', 'line_tilt', 'math_play')
 NEUTRAL = {k: 0.0 for k in JITTER}     # printed prompts: no handwriting wobble, no play in the math layout
+NEUTRAL.update({k: None for k in E.DEFAULT_HAND if k.startswith('math_jit_')})
 
 # math constructs calibrate.py measures: (key, description, style.json evidence keys, formulas target)
 CONSTRUCTS = [('sup', 'superscripts', ('script_scale', 'sup_raise'), 4),
@@ -169,6 +173,16 @@ def inventory(blocks, cfg, geo):
     for ch, n in raw.items():
         freq[canon(ch)] += n
     return freq, unknown
+
+
+def left_to_sdt(freq, real, libdir, effort, sdt):
+    """the Chinese characters nobody has to write (han_fill.py): those SDT wrote before and, with sdt, those of its
+    table beyond the writer's HAN_REFS most frequent ones.  Never one outside its table or one it got wrong."""
+    import han_fill as HF
+    counts = {ch: n for ch, n in freq.items() if E.is_han(ch)}
+    todo, _, filled = HF.split_missing(counts, HL.load_index(libdir) if libdir else {'glyphs': []})
+    own = sum(1 for ch in real if E.is_han(ch))
+    return set(filled) | (set(todo[max(0, HAN_REFS[effort] - own):]) if sdt else set())
 
 
 def allocate(freq, real, effort, returning, extra=''):
@@ -385,10 +399,7 @@ def find_lines(content_path, needle):
 
 def dry_run(blocks, cfg, geo, lib, calibrated, preview_dir=None):
     """fit the sheet like render_sheet.py does and collect what would go wrong"""
-    E.set_style(cfg)
-    E.set_library(lib, calibrated=calibrated)
-    if cfg.get('hand'):
-        E.HAND.update({k: v for k, v in cfg['hand'].items() if k in E.DEFAULT_HAND})
+    RS.apply_habits(cfg, lib, '\n'.join(block_text(b) or '' for b in blocks), calibrated)
     msgs = []
     E.reset_warnings()
     xh = RS.fit(blocks, geo, cfg, log=msgs.append)
@@ -434,11 +445,15 @@ def main():
     ap.add_argument('--extra', default='', help='characters to add although the sheet does not use them (yet)')
     ap.add_argument('--sentences', type=int, help='sentences to copy (default: 10, or 0 when style.json '
                                                   'already has the text habits)')
+    ap.add_argument('--mixed', type=int, help='lines that mix Chinese and English to copy (default: 6 when the sheet '
+                    'mixes them a lot and style.json does not have the room between them yet)')
     ap.add_argument('--formulas', type=int, help='maximum formulas to copy (default 8)')
     ap.add_argument('--natural-only', action='store_true',
                     help='no boxes, only the sentences and formulas (e.g. the glyphs come from a handwriting font)')
     ap.add_argument('--figures', action='append', default=[])
     ap.add_argument('--preview', action='store_true', help='also write OUT/preview*.png (dry-run layout)')
+    ap.add_argument('--sdt', action='store_true', help='simplified Chinese beyond the most frequent characters is '
+                    'written by SDT afterwards (han_fill.py): ask only for those and for what SDT does not know')
     ap.add_argument('--title', help='title printed on the template pages')
     ap.add_argument('--paper', help="paper the template is printed on, A4 or Letter (default: from the sheet's paper)")
     a = ap.parse_args()
@@ -461,7 +476,9 @@ def main():
     for cmd, n in sorted(unknown.items()):
         fix.append(f'unknown LaTeX command {cmd} ({n}x; content lines {find_lines(a.content, cmd)[:8]}): '
                    f'rewrite it in supported LaTeX (references/markup.md) or add it to the engine')
-    want, need, seq, anchors = allocate(freq, real, a.effort, returning, a.extra)
+    by_sdt = left_to_sdt(freq, real, libdir, a.effort, a.sdt)
+    want, need, seq, anchors = allocate({ch: n for ch, n in freq.items() if ch not in by_sdt}, real, a.effort,
+                                        returning, a.extra)
     if a.natural_only:
         need, seq, anchors = {}, [], []
 
@@ -476,15 +493,20 @@ def main():
     cands = formula_candidates(occ, flib, params)
     nform = 8 if a.formulas is None else a.formulas
     formulas, rem = pick_formulas(cands, needed, nform)
+    body = [block_text(b) for b in blocks if b[0] in ('para', 'bullet', 'num')]
+    places = MX.places(body)
+    mixed_known = ev.get('mixed_room', {}).get('places', 0) >= MX.NEED['cjk_latin']
+    nmix = a.mixed if a.mixed is not None else MX.LINES if places >= MX.MIN_PLACES and not mixed_known else 0
+    mixed = MX.pick(body, nmix)[0] if nmix else []
     if a.sentences is not None:
         nsent = a.sentences
     elif not text_known:
-        nsent = 10
+        nsent = 6 if mixed else 10                  # one page of lines in all
     else:
         nsent = 3 if formulas else 0                # a few lines give the formulas their size reference
     sentences, from_sheet = pick_sentences(text_candidates(blocks), nsent, freq) if nsent else ([], 0)
     if nsent and from_sheet < nsent:
-        notes.append(f'only {from_sheet} sentences found on the sheet; {nsent - from_sheet} generic ones added')
+        notes.append(f'{from_sheet or "no"} English sentences found on the sheet; {nsent - from_sheet} generic ones added')
 
     # 3. dry run (the writer's library when there is one, else printed glyphs)
     import hwcs_sketch as SK
@@ -518,16 +540,17 @@ def main():
     for f in formulas:
         png, mmpx = prompt_png(f['latex'], flib)
         fdicts.append({'latex': f['latex'], 'png': png, 'mm_per_px': mmpx})
-    sig = zlib.crc32(json.dumps([seq, sentences, [f['latex'] for f in formulas]] + ([paper] if paper != 'A4' else []),
-                                ensure_ascii=False).encode('utf-8'))
+    sig = zlib.crc32(json.dumps([seq, sentences, [f['latex'] for f in formulas]] + ([paper] if paper != 'A4' else []) +
+                                ([mixed] if mixed else []), ensure_ascii=False).encode('utf-8'))
     template_id = f'sheet-{slug(title)}-{sig & 0xFFFF:04x}'
     pdf = os.path.join(a.out, 'template.pdf')
     npages, lay = 0, None
-    if seq or sentences or formulas:
+    lines = [{'mixed': m, 'prompt': MX.join(MX.tokens(m), plain=True)} for m in mixed] + sentences
+    if seq or lines or formulas:
         lay, npages = MT.build(seq, pdf, template_id, f'{title} - handwriting template', natural=True,
-                               sentences=sentences, formulas=fdicts, tid=True)
+                               sentences=lines, formulas=fdicts, tid=True)
     minutes = (len(seq) * SECONDS['box'] + len(sentences) * SECONDS['sentence'] +
-               len(formulas) * SECONDS['formula']) / 60
+               len(mixed) * SECONDS['mixed'] + len(formulas) * SECONDS['formula']) / 60
     groups = Counter(CS.group(ch) for ch in freq)
     plan = {'content': os.path.abspath(a.content), 'config': os.path.abspath(a.config) if a.config else None,
             'library': os.path.abspath(libdir) if libdir else None, 'effort': a.effort,
@@ -537,7 +560,8 @@ def main():
                           'groups': dict(groups)},
             'boxes': {'total': len(seq), 'copies': need, 'wanted': want, 'anchors': ''.join(anchors),
                       'have': {ch: real.get(ch, 0) for ch in want}},
-            'sentences': sentences, 'sentences_from_sheet': from_sheet,
+            'by_sdt': ''.join(sorted(by_sdt, key=lambda ch: (-freq[ch], ch))),
+            'mixed': mixed, 'mixed_places': places, 'sentences': sentences, 'sentences_from_sheet': from_sheet,
             'formulas': [{k: v for k, v in f.items()} for f in formulas],
             'constructs': {'in_sheet': dict(in_sheet), 'measured_before': sorted(measured),
                            'needed': sorted(needed), 'not_covered': sorted(k for k, v in rem.items() if v > 0)},
@@ -555,6 +579,8 @@ def main():
               f'{"".join(new) if new else "none"}')
         print('habits (style.json): text ' + ('measured' if text_known else 'NOT measured yet') + '; math ' +
               (', '.join(desc[k] for k in sorted(measured & relevant)) or 'nothing') + ' measured')
+    if by_sdt:
+        print(f'left to SDT (han_fill.py), not on the template: {len(by_sdt)} Chinese characters')
     if npages:
         print(f'TEMPLATE: {pdf}  ({npages} {paper} page{"s" if npages > 1 else ""}, about {max(1, round(minutes))} '
               f'min of writing)')
@@ -563,6 +589,8 @@ def main():
             span = f'{min(need.values())}-{max(need.values())}' if need else '0'
             print(f'  boxes: {len(seq)} on {cells_pages} page(s) - {len(need)} characters, {span} copies each'
                   + (f', + anchor letters {"".join(anchors)} (size reference)' if anchors else ''))
+        if mixed:
+            print(f'  Chinese with English: {len(mixed)} lines from the sheet (the two meet {places} times on it)')
         if sentences:
             print(f'  sentences: {len(sentences)} ({from_sheet} from the sheet)')
         if formulas:

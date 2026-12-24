@@ -12,7 +12,11 @@
 4. [row]: cells side by side at their own widths, the text after it below the tallest cell;
 5. regions: the "regions" config (rows string, rectangles, page by page), two half regions = two columns, a
    paragraph flowing from a wide region into a narrow one broken again there with nothing lost or repeated, the
-   lines between regions, and no empty column at the end.
+   lines between regions, and no empty column at the end;
+6. Chinese: Han characters / kana one by one with the line-breaking rules (no closing punctuation at a line start,
+   no opening one at its end), the room between them and around Latin text and math, "cjk" size, stand-in glyphs
+   from a font (libtool.py add-font --chars-from --missing --standin) listed by qa.py check.  The font is a small
+   subset of Xiaolai SC (tests/fonts, SIL OFL 1.1).
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 
@@ -403,6 +407,131 @@ def test_regions(tmp, lib, E, RS):
     check(hline > 0.8 and vline > 0.8, f'lines drawn between the regions (across {hline:.0%}, down {vline:.0%})')
 
 
+ZH = ('方差的标准误为σ/√n，样本均值（$\\bar x$）的置信区间：重复抽样时约95%的区间覆盖真值。“检验”与回归模型；'
+      '先写原假设，再算统计量，最后和临界值比较！')
+
+
+def test_chinese(tmp, lib, E, RS):
+    print('6. Chinese')
+    t = E.cjk_tokens('方差Var(X)的值，（置信）“引”')
+    check(t == [('方', True), ('差', True), ('Var(X)', False), ('的', True), ('值，', True), ('（置', True),
+                ('信）', True), ('“引”', True)],
+          'tokens: one per Han character, a Latin run whole, closing punctuation with the one before, opening with '
+          'the one after')
+    import shutil
+    zl = os.path.join(tmp, 'libzh')
+    if not os.path.exists(zl):
+        shutil.copytree(lib, zl)
+        src = os.path.join(tmp, 'zh.md')
+        open(src, 'w', encoding='utf-8').write(ZH)
+        run([os.path.join(SCRIPTS, 'libtool.py'), 'add-font', zl, os.path.join(ROOT, 'tests', 'fonts',
+             'XiaolaiSC-TestSubset.ttf'), '--chars-from', src, '--missing', '--standin', '--variants', '1'])
+    idx = json.load(open(os.path.join(zl, 'index.json'), encoding='utf-8'))
+    added = [g for g in idx['glyphs'] if g.get('note', '').startswith('stand-in font')]
+    check(added and all(g['src'] == 'Y' for g in added) and not any(g['ch'] in 'xabc' for g in added) and
+          {'方', '值', '，'} <= {g['ch'] for g in added},
+          f'add-font --chars-from --missing --standin: {len(added)} stand-ins (source Y) for the characters the '
+          f'library lacks only')
+    E.set_library(E.Lib(zl), calibrated=False)
+    E.set_style({})
+    han = E.word_box('值', 1.0, False, (0, 0, 0))
+    check(1.3 < han.h + han.d < 2.2, f'a Han character is about 1.7 x-heights tall ({han.h + han.d:.2f})')
+    E.set_style({'cjk': {'size': 1.3}})
+    big = E.word_box('值', 1.0, False, (0, 0, 0))
+    check(1.15 < (big.h + big.d) / (han.h + han.d) < 1.45, '"cjk": {"size": 1.3} writes them larger')
+    E.set_style({})
+    # characters written large and small, high and low: the line evens them out, and Latin habits leave them alone
+    a = E.LIB.by['值'][0]
+    odd = E.make_var('值', a.A, a.base + 0.4 * a.ppu, a.ppu / 1.35, 'T', 'odd')     # 35% larger, and higher
+    ink = lambda v, f, dy: ((E.cjk_ink(v)[3] - E.cjk_ink(v)[2]) * f, (E.cjk_ink(v)[2] + E.cjk_ink(v)[3]) / 2 * f + dy)
+    (h0, m0), (h1, m1), (r0, q0), (r1, q1) = (ink(a, *E.cjk_level(a)), ink(odd, *E.cjk_level(odd)), ink(a, 1, 0),
+                                              ink(odd, 1, 0))
+    check(r1 / r0 > 1.3 and q1 - q0 > 0.4 and h1 / h0 < 1.08 and abs(m1 - m0) < 0.2 * (q1 - q0),
+          f'a character 35% larger and {q1 - q0:.2f} higher than another copy: {h1 / h0 - 1:.0%} and {m1 - m0:.2f} left')
+    E.set_style({'cjk': {'even': 0}})
+    check(E.cjk_level(odd) == (1.0, 0.0), '"even": 0 leaves them as written')
+    E.set_style({})
+    def line(**hand):
+        E.set_hand(hand)
+        out = [(b.w, [(it['s'], it['sx'], it['y'], it['sh'], it['rot']) for it in b.items], g)
+               for b, g in E.para_chunks('方差的标准误为样本均值', key=(1, 2, 3))]
+        E.set_hand({})
+        return out
+    check(line() == line(width_scale=0.85, slant=0.2, letter_space=0.4, jit_size=0.12, jit_y=0.15, word_dy=0.2,
+                         word_size=0.12, word_space_jitter=0.3, drift_share=0.0),
+          'habits measured on Latin letters change nothing in a line of Chinese')
+    w = [b.w for b, _ in E.para_chunks('方差的标准误为样本均值', key=(1, 2, 3))]
+    check(min(w) > 1.2 and max(w) / min(w) < 1.5, f'every character about the same room ({min(w):.2f}-{max(w):.2f})')
+    ch = E.para_chunks('样本 mean 值，$x$的')
+    texts = [''.join(g['v'].ch for g in b.items if g['k'] == 'g') for b, _ in ch]
+    gaps = {tx: g for (b, g), tx in zip(ch, texts)}
+    check(texts[:4] == ['样', '本', 'mean', '值，'] and gaps['本'] < gaps['值，'] and gaps['本'] < 0.3 and
+          gaps['值，'] > 0.25, f'room between Han characters smaller than around Latin words ({texts}, '
+          f'{[round(g, 2) for _, g in ch]})')
+    b = E.para_chunks('**方差**：样本 $x$，$y$ 与[[red|均值]]；σ，xy')
+    texts2 = [''.join(g['v'].ch for g in c.items if g['k'] == 'g') for c, _ in b]
+    room = dict(zip(texts2, [g for _, g in b]))
+    check(not any(t[0] in E.CJK_NO_START for t in texts2) and texts2[1] == '差：' and room['样'] > 0.5 and
+          room['y'] > 0.5 and room['xy'] > 0.5,
+          f'punctuation after bold, coloured text or math stays with it, with room after it ({texts2})')
+    it = lambda lead, **k: E.Item('line', line=E.break_lines(E.para_chunks(k.get('t', '样本均值')), 40)[0], keep=0, lead=lead)
+    tall = '样本 $\\frac{\\frac{a}{b}}{c}$'
+    h = [E.item_height(it(x)) for x in (2.78, 2.3)] + [E.item_height(it(2.3, t=tall))]
+    check(h[0] == 2.78 and abs(h[1] - 2.3) < 1e-9 and h[2] > 2.5 and
+          abs(E.line_base(it(2.78)) - (2.78 - 0.87)) < 1e-9 and E.line_base(it(2.3)) > 1.65,
+          f'"leading" 2.3 sets lines closer ({h[1]:.2f}), a tall formula keeps its room ({h[2]:.2f}), the first line '
+          f'clear of what is above ({E.line_base(it(2.3)):.2f})')
+    check(len(texts) == 6 and texts[5] == '的' and ch[4][1] > 0.5,
+          'math after full-width punctuation: its own chunk, with the room the comma leaves')
+    tight = [g for _, g in E.para_chunks('样本$x$的值 mean')]
+    typed = [g for _, g in E.para_chunks('样本 $x$ 的值 mean')]
+    E.limit_mixed()                                # as on a sheet mainly in Chinese
+    head = [g for _, g in E.para_chunks('1 样本', bold_all=True)]
+    E.set_hand({})
+    E.set_style({})
+    check(len(tight) == len(typed) and max(abs(a - b) for a, b in zip(tight, typed)) < 0.3 and head[1] > typed[2],
+          f'a space typed between Chinese and Latin / math adds no room ({[round(g, 2) for g in typed]}), one after a '
+          f'heading\'s number does ({head[1]:.2f})')
+    comma = E.word_box('值，', 1.0, False, (0, 0, 0)).w - E.word_box('值', 1.0, False, (0, 0, 0)).w
+    check(comma > E.glyph_box('，', 1.0, False, False, (0, 0, 0)).w + 0.05, 'room between a character and its comma')
+    latin = E.Lib(lib)
+    check(latin.pick('，').ch == ',' and latin.pick('。').src == 'Y',
+          'full-width marks the writer has not written: their own half-width ones, a small circle for 。')
+    geo, cols = layout(E, RS, ZH * 3, paper=[60, 120], orientation='portrait',
+                       margins_mm={'left': 5, 'right': 5, 'top': 5, 'bottom': 5})
+    lines = [it for col in cols for _, it in col if it.kind == 'line']
+    starts = [line_chars(it)[:1] for it in lines]
+    ends = [line_chars(it)[-1:] for it in lines]
+    check(len(lines) > 8 and all(line_right(it) <= it.cw - E.SAFE + 1e-6 for it in lines),
+          f'{len(lines)} lines of Chinese, each inside the column')
+    check(not any(c in E.CJK_NO_START for c in starts) and not any(c in E.CJK_NO_END for c in ends),
+          'no line starts with closing punctuation or ends with opening punctuation')
+    want = ''.join(E.CHAR_MAP.get(c, c) for c in (ZH * 3).replace('$\\bar x$', 'x').replace('$', '')
+                   if not c.isspace())        # (curly quotes are written as the writer's straight ones)
+    got = ''.join(line_chars(it) for it in lines)
+    check(got.replace('¯', '') == want, f'every character written once, in order ({len(got)} of {len(want)})')
+    check(not E.WARN['missing'], f'nothing missing from the library ({"".join(E.WARN["missing"])})')
+    b = E.parse_blocks('第一行的结尾\n第二行 and\nEnglish 接着')
+    check(b == [('para', '第一行的结尾第二行 and English 接着')],
+          'lines of a paragraph join without a space between two CJK characters')
+    tex = os.path.join(tmp, 'zh.tex')
+    open(tex, 'w', encoding='utf-8').write('\\documentclass{ctexart}\n\\begin{document}\n{\\heiti 方差}：$x$，样本\n'
+                                           '均值。{\\itshape Var}: the variance.\n\\end{document}\n')
+    md = os.path.join(tmp, 'zh_tex.md')
+    run([os.path.join(SCRIPTS, 'tex_to_markup.py'), tex, '--out', md])
+    got = [ln for ln in open(md, encoding='utf-8').read().split('\n') if ln.strip()]
+    check(len(got) == 1 and got[0].replace('。 ', '。') == '方差：$x$，样本均值。Var: the variance.',
+          f'tex_to_markup: ctex font switches dropped, a {{group}} stays in its paragraph, CJK lines join ({got})')
+    _, rep = render(tmp, lib, 'zh', ZH, dpi=200, columns=1)
+    E.set_library(E.Lib(lib), calibrated=False)
+    d = os.path.join(tmp, 'zh')
+    run([os.path.join(SCRIPTS, 'render_sheet.py'), '--content', os.path.join(d, 'content.md'), '--library', zl,
+         '--config', os.path.join(d, 'config.json'), '--out', os.path.join(d, 'out'), '--no-pdf', '--dpi', '200'])
+    out = run([os.path.join(SCRIPTS, 'qa.py'), 'check', '--report', os.path.join(d, 'out', 'report.json')])
+    check('only in stand-in glyphs' in out and 'Chinese/Japanese' in out and '方' in out,
+          'qa.py check lists the Chinese stand-ins to write by hand')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--keep')
@@ -421,6 +550,7 @@ def main():
     test_boxes(tmp, lib, E, RS)
     test_rows(tmp, lib, E, RS)
     test_regions(tmp, lib, E, RS)
+    test_chinese(tmp, lib, E, RS)
     print()
     if FAILS:
         print(f'{len(FAILS)} FAILED')

@@ -73,7 +73,7 @@ you a before | after picture. Each change can be undone, and the rest of the she
 - `scripts/editor.py` and `assets/editor_template.html`: the graphical editor (offline page; live mode with a local server).
 - `references/habits.md`: what every editor control and writing habit means, with example pictures (Chinese and English); `scripts/hwcs_habits.py` holds the names and explanations the editor shows.
 - `scripts/render_sheet.py`: fits the size and renders the PNG pages and a lossless PDF (the PDF holds exactly the PNG pixels).
-- `scripts/plan_template.py`: makes the handwriting template for a sheet on A4 or Letter (inventory, copies per character, sentences and formulas from the sheet, dry run of the layout).
+- `scripts/plan_template.py`: makes the handwriting template for a sheet on A4 or Letter (inventory, copies per character, sentences, formulas and lines that mix Chinese and English from the sheet, dry run of the layout).
 - `scripts/extract_template.py`: reads a filled template from a scan, photo or tablet export and builds the glyph library automatically (the sentence and formula pages go to calibration), then runs the library check.
 - `scripts/calibrate.py`: measures your habits (spacing, slant, wobble, script sizes, brackets, fractions, limits) from natural sentences and formulas with known content - the template's natural-writing pages or photos of your notes plus a transcription - into `style.json`, and adds natural glyph variants.
 - `scripts/label_freeform.py`: builds a glyph library from free-form handwriting photos (segment, label, build).
@@ -81,10 +81,11 @@ you a before | after picture. Each change can be undone, and the rest of the she
 - `scripts/tex_to_markup.py` and `scripts/pdf_to_markup.py`: convert the cheat sheet to markup and config.
 - `scripts/hwcs_sketch.py`: hand-drawn figures: draws a short `.sketch` description (axes, curves, hatching, arrows, nodes, labels) or traces a picture, in your pen with your labels (`references/figures.md`).
 - `scripts/imagegen.py`: generates missing glyphs via the harness's image tool or the OpenAI/Gemini API, only if you ask for it or cannot write a supplement template.
+- `scripts/han_fill.py` and `scripts/sdt_write.py`: the simplified Chinese characters you have not written, written in your style by the SDT model from 15 of your own (optional; the model is not included and is for academic use only; `references/chinese.md`).
 - `scripts/qa.py`: checks: the library check (variants that may read as another character, bad cuts; once per library), coverage, text diff, the render check (overflow, lines touching, ink past the column edges, plus a few spot crops), full-proofread tiles, math/line zoom.
 - `scripts/make_template.py`: draws template pages (used by `plan_template.py`); also regenerates the generic template or makes box pages for given characters.
 - `scripts/selftest.py`: installation check (plans, fills, extracts and renders a small sample sheet).
-- `scripts/hwcs_*.py`: the engine (layout, math typesetting, rendering), the edit record and element numbers (`hwcs_edit.py`), the before | after comparison (`hwcs_compare.py`), glyph alignment (`hwcs_align.py`), the character set, library I/O and synthetic fallback glyphs.
+- `scripts/hwcs_*.py`: the engine (layout, math typesetting, rendering), the edit record and element numbers (`hwcs_edit.py`), the before | after comparison (`hwcs_compare.py`), glyph alignment (`hwcs_align.py`), practice lines that mix Chinese and English (`hwcs_mixed.py`), the character set, library I/O and synthetic fallback glyphs.
 - `references/`: markup and config syntax, editing a rendered sheet (`edits.md`), the QA checklist and pitfalls, running the stages by hand (and other ways to build a library), the image-generation guide, hand-drawn figures (`figures.md`).
 - `assets/`: the generic handwriting template on A4 (`handwriting_template.pdf`) and US Letter (`handwriting_template_letter.pdf`), 5 pages each, for writing a library before there is a sheet; their natural-writing pages alone (`*_natural.pdf`); their layouts; and the label font (DejaVu Sans; licence included).
 - `examples/math-stats/`: a complete 2-page A4 landscape cheat sheet (content, config, figures, and the two figures as `.sketch` descriptions).

@@ -61,12 +61,21 @@ engine's own rendering of the same line, so the difference is a direct correctio
 `style.json`; each measurement keeps its evidence, so a later session refines the values instead of
 replacing them. Natural variants cut from these lines are added to the library too.
 
+A sheet that mixes Chinese and English a lot also gets 6 lines that mix them. The ink of such a line is
+handed, left to right, to its characters and words, which gives the room you leave between the two scripts
+and how large your Chinese characters are next to your letters.
+
 ## 4. Rendering
 
 `hwcs_engine.py` is a small typesetter for text and LaTeX math (scripts, fractions, roots, big
 operators with limits, matrices, cases, accents, stretched brackets). Each glyph is one of your
 variants, chosen so that repeats are avoided, with small changes of size, position, rotation and
 slant. Shapes are never warped.
+
+Chinese has a layout of its own: lines break between characters but never put a closing mark first or an
+opening mark last, and every character is brought to the size and height it has in print, at your own scale.
+Chinese, English and formulas each keep their own spacing (`"cjk"`, `"hand"`, `"math"`), with a fourth set for
+where they meet (`"mixed"`).
 
 `render_sheet.py` finds the largest handwriting size that fits the target pages and columns (binary
 search), then writes PNG pages and a PDF that holds exactly the PNG pixels (the PNG stream is copied

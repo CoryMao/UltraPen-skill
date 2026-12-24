@@ -77,11 +77,14 @@ Read `ultrapen/SKILL.md` and follow it from step 0. In short:
   python3 tests/test_sheet_first.py          # about 1 minute
   python3 tests/test_import.py               # about 20 seconds
   python3 tests/test_roots.py                # about 2 seconds
+  python3 tests/test_dense.py && python3 tests/test_three_scripts.py       # tables, regions, Chinese
+  python3 tests/test_mixed_lines.py && python3 tests/test_han_fill.py      # about 35 seconds
   ```
 
 - Never commit a user's handwriting: glyph libraries, filled templates, renders or `editor.html` made from
   a real person's writing. Tests use font glyphs only. The README pictures in `docs/images/` are the one
   exception: rendered in the author's handwriting with the author's consent (see `docs/images/LICENSE.md`); the author's glyph
   library is not in the repository and must never be added.
+- Never commit SDT's weights or characters written with them (`ultrapen/references/chinese.md`).
 - Keep `SKILL.md` the single source of the workflow; keep the README install table and this file in step
   with it.

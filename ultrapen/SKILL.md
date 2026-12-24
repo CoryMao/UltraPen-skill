@@ -105,15 +105,27 @@ The template's sentences and formulas come from the markup, so it must be right 
 
 The summary gives the pages and the writing time. Each character gets 2-4 boxes by how often it
 appears (`--effort quick` 1-3, `thorough` 3-5), plus a small base set (letters, digits, common
-punctuation); 10 sentences and up to 8 formulas come from the sheet.
+punctuation); 10 sentences and up to 8 formulas come from the sheet. A sheet that
+mixes Chinese and English a lot gets 6 lines that mix them (and 6 sentences): they show the room and the
+sizes the writer gives the two side by side.
 
 - **FIX BEFORE WRITING**: unknown LaTeX commands, formulas wider than a column, missing figures,
   content that does not fit. Fix the markup and `$H plan` until the list is gone.
 - **With a saved library** it asks only for what the library lacks: characters with too few real
-  variants, and formulas for math habits not measured yet (with 3 sentences as a size reference).
+  variants, formulas for math habits not measured yet (with 3 sentences as a size reference), and lines
+  that mix Chinese and English if the sheet does and they never wrote any.
   **NOTHING TO WRITE**: go to step 6.
 - `--preview` writes `hwcs/template/preview*.png` (the sheet typeset with the library, or printed
   glyphs on a first template): view it for layout problems; the look is not final.
+- **Chinese / Japanese on the sheet**: every Han character gets boxes like a letter (it sits on the
+  solid line and reaches about the top dotted line). A sheet with many of them means hundreds of
+  boxes; to get a first sheet out sooner, fill the characters the writer has not written yet with
+  an open handwriting font (e.g. Xiaolai or LXGW WenKai, SIL OFL) as stand-ins:
+  `libtool.py add-font hwcs/lib FONT.ttf --chars-from hwcs/content.md --missing --standin
+  --variants 2`. They are not the writer's hand: `qa.py check` lists them; tell the user, and
+  replace them with their own on a later template. With the SDT model at hand, use it instead of a
+  font: [references/chinese.md](references/chinese.md). Print size: Han characters below about 1.6 mm
+  (an x-height under 1 mm) blur with a 0.25 mm pen; use `"cjk": {"size": 1.2}` or a finer `pen_mm`.
 
 Send `hwcs/template/template.pdf` with the page count, the writing time and these instructions:
 - Box pages: one character per box, placed like the small example at the top of each page. Every
@@ -168,7 +180,7 @@ Then view the image again. Natural variation is fine; only fix what a reader wou
 
 `review/calibration*.png` shows each natural line as `you` / `default` / `calibrated`; the calibrated
 row should be closer to `you`. A value that is clearly wrong can be overridden in `config.json` ->
-`"hand"`. `review/contact*.png` shows every variant, for browsing only.
+`"hand"` (lines that mix Chinese and English: `"cjk"` / `"mixed"`). `review/contact*.png` shows every variant, for browsing only.
 
 ## 5. Gaps - `supplement`
 

@@ -7,7 +7,7 @@ Layout units: 1 unit = the handwriting's x-height.  Inside boxes y points UP and
 All tuning lessons from earlier runs are built in (optical spacing, padded rotations, parallel norm bars,
 minimum parenthesis height, minimum minus width, script sizes) - see references/pitfalls.md.
 """
-import hashlib, json, math, os, re, sys, zlib
+import functools, hashlib, json, math, os, re, sys, zlib
 import numpy as np
 import cv2
 from PIL import Image
@@ -63,6 +63,22 @@ DEFAULT_STYLE = {
                                 # (scripts, headings, resized variants); 'scaled': strokes scale with the glyph
     'pen_mm': None,             # a pen of this width in mm at any handwriting size (else the writer's pen, as
                                 # wide relative to the letters as they wrote it): small writing in a normal pen
+    # Chinese / Japanese in a line has its own layout: none of the habits measured on Latin letters (spacing, width,
+    # slant, wobble) apply to it.  size: relative to the library's glyphs.  Room (x-heights at size 1, ink to ink):
+    # gap between two characters, punct more after full-width punctuation.
+    # grid (0-1): how far a narrow character is given the room of a normal one.  even (0-1): how far each character is
+    # brought to the size and height it has in print, at the writer's own scale.  jit_*: what still differs from
+    # character to character (size, height in x-heights, degrees, room)
+    'cjk': {'size': 1.0, 'gap': 0.16, 'punct': 0.55, 'grid': 0.5, 'even': 0.85,
+            'jit_size': 0.03, 'jit_y': 0.03, 'jit_rot': 0.8, 'jit_space': 0.03},
+    # where Chinese meets English and formulas.  Room between a character and English (cjk_latin) or a formula
+    # (cjk_math).  The rest are upper limits for English and inline formulas on a sheet written mainly in Chinese
+    # (limit: 'auto'; true = always, false = never): the writer's habits come from lines of English alone, and
+    # beside evenly set characters their full word space and wobble tear phrases and formulas apart
+    # number: the room after a heading's number there
+    'mixed': {'cjk_latin': 0.48, 'cjk_math': 0.52, 'number': 1.0, 'limit': 'auto',
+              'word_space': 0.5, 'word_size': 0.03, 'word_dy': 0.03, 'word_shear': 0.015,
+              'jit_size': 0.03, 'jit_y': 0.03, 'rel_space': 0.45, 'bin_space': 0.3},
 }
 STYLE = json.loads(json.dumps(DEFAULT_STYLE))
 
@@ -70,7 +86,7 @@ STYLE = json.loads(json.dumps(DEFAULT_STYLE))
 def set_style(cfg):
     global STYLE
     STYLE = json.loads(json.dumps(DEFAULT_STYLE))
-    for k in ('colors', 'palette', 'sizes'):
+    for k in ('colors', 'palette', 'sizes', 'cjk', 'mixed'):
         STYLE[k].update((cfg or {}).get(k, {}))
     if cfg and 'leading' in cfg:
         STYLE['leading'] = float(cfg['leading'])
@@ -117,7 +133,12 @@ DEFAULT_HAND = {
     'drift_share': 0.5,        # share of the word-level vertical wobble (word_dy^2) that is a smooth baseline drift
     'drift_len': 12.0,         # x-heights over which the drift forgets where it was (correlation length)
     'line_slide': 0.14,        # spread (x-heights) of a drawn line's slide up and down along its length (same memory)
-    # math
+    # math: the glyphs of a formula have their own size, width, slant, room and wobble.  None = not measured: as in
+    # the writer's text
+    'math_size': 1.0,          # formulas relative to the text around them
+    'math_width_scale': None, 'math_slant': None, 'math_letter_space': None,
+    'math_jit_size': None, 'math_jit_width': None, 'math_jit_y': None, 'math_jit_rot': None, 'math_jit_shear': None,
+    'math_jit_space': None,
     'axis': 0.55,              # height of fraction bars / centre of big operators and delimiters
     'script_scale': 0.74, 'script_scale2': 0.82,   # sub/superscript size (first level, deeper levels)
     'sub_factor': 1.0,         # subscripts relative to superscripts
@@ -127,6 +148,7 @@ DEFAULT_HAND = {
     'sub_drop': 0.38, 'sub_drop_op': 0.55,         # subscript baseline drop (after letters / operators)
     'supsub_up': 0.72, 'supsub_dn': 0.4,           # both scripts on one base
     'rel_space': 0.42, 'bin_space': 0.32, 'punct_space': 0.3, 'op_space': 0.22,
+    'inline_rel_space': None, 'inline_bin_space': None,     # in a line of text; None = as in displays
     'paren_min': 1.9, 'paren_drop': 0.38,          # minimum ( ) height and how far it reaches below the baseline
     'bracket_min': 0.0, 'bracket_drop': 0.38,      # same for [ ] (0 = natural glyph height)
     'norm_top': 1.6, 'norm_bot': 0.36, 'norm_gap': 0.3,
@@ -153,7 +175,10 @@ HAND_RANGE = {'letter_space': (-0.05, 0.6), 'word_space': (0.25, 2.6), 'width_sc
               'bracket_min': (0.0, 3.6), 'bracket_drop': (0.0, 1.3), 'norm_top': (1.0, 2.6), 'norm_bot': (0.0, 1.3),
               'norm_gap': (0.12, 0.9), 'frac_scale': (0.55, 1.05), 'frac_gap': (0.04, 0.7), 'frac_over': (0.0, 1.4),
               'axis': (0.35, 0.85), 'bigop_display': (1.3, 3.4)}
-RANGE_OF = {'script_scale2': 'script_scale', 'frac_scale2': 'frac_scale'}     # second levels share the first's range
+RANGE_OF = {'script_scale2': 'script_scale', 'frac_scale2': 'frac_scale',     # second levels share the first's range
+            'inline_rel_space': 'rel_space', 'inline_bin_space': 'bin_space'}
+for _k in ('width_scale', 'slant', 'letter_space', 'jit_size', 'jit_y'):
+    HAND_RANGE['math_' + _k] = HAND_RANGE[_k]
 
 
 def set_hand(params=None):
@@ -162,7 +187,72 @@ def set_hand(params=None):
     HAND.update(DEFAULT_HAND)
     for k, v in (params or {}).items():
         if k in DEFAULT_HAND:
-            HAND[k] = v if isinstance(DEFAULT_HAND[k], str) else float(v)
+            HAND[k] = hand_value(k, v)
+
+
+def hand_value(k, v):
+    return v if v is None or isinstance(DEFAULT_HAND[k], str) else float(v)
+
+
+def override_hand(d):
+    """habits set by hand (config, edits, editor): they win over what was measured and over limit_mixed()"""
+    d = {k: hand_value(k, v) for k, v in (d or {}).items() if k in DEFAULT_HAND}
+    for k in ('rel_space', 'bin_space'):                 # set for all formulas: also in a line
+        if k in d:
+            HAND['inline_' + k] = None
+    HAND.update(d)
+
+
+def mh(key):
+    """a habit of formula glyphs: their own where it is set, else the text's"""
+    v = HAND['math_' + key]
+    return HAND[key] if v is None else v
+
+
+def math_params(d):
+    """config "math" -> habits: a key of the formulas as it is, or without its 'math_' (width_scale, slant, ...)"""
+    out = {}
+    for k, v in (d or {}).items():
+        k = 'math_' + k if 'math_' + k in DEFAULT_HAND else k
+        if k in DEFAULT_HAND:
+            out[k] = v
+    return out
+
+
+def mainly_chinese(text):
+    """more Han characters than Latin words, formulas aside"""
+    text = re.sub(r'(?m)^\s*\$\$.*$', ' ', text)
+    text = re.sub(r'\$[^$\n]*\$', ' ', text)
+    return sum(map(is_han, text)) > len(re.findall(r'[A-Za-z]+', text))
+
+
+def measured_layout(layout, cfg=None):
+    """the writer's own room and sizes between Chinese and English (style.json "cjk" and "mixed", measured on lines
+    that mix them) in place of the defaults; what config.json sets stays"""
+    for s in ('cjk', 'mixed'):
+        new = {k: v for k, v in (layout or {}).get(s, {}).items() if k not in (cfg or {}).get(s, {})}
+        STYLE[s].update(new)
+        if s == 'mixed':
+            STYLE[s]['own'] = sorted(new)
+
+
+def limit_mixed():
+    """English and formulas on a Chinese sheet: STYLE['mixed'] as upper limits of the writer's habits, or as their
+    habits there where they were measured (measured_layout)"""
+    M, H = STYLE['mixed'], HAND
+    M['on'] = True
+    own = M.get('own', ())
+    for k in ('word_size', 'word_dy', 'word_shear', 'jit_size', 'jit_y'):
+        H[k] = M[k] if k in own else min(H[k], M[k])
+        if H.get('math_' + k) is not None:
+            H['math_' + k] = min(H['math_' + k], M[k])
+    if H['word_space'] > M['word_space'] or 'word_space' in own:
+        r = M['word_space'] / max(H['word_space'], 0.05)            # the range of the gaps shrinks with the gap
+        for k in ('word_space', 'word_gap_lo', 'word_gap_hi', 'word_space_jitter'):
+            H[k] *= r
+    for k in ('rel_space', 'bin_space'):
+        v = H['inline_' + k]
+        H['inline_' + k] = min(H[k] if v is None else v, M[k])
 
 
 def C(role):
@@ -189,7 +279,8 @@ CHAR_MAP = {'’': "'", '‘': "'", '“': '"', '”': '"', '−': '-', '–': '
 ALIASES = {'∏': ['Π'], 'Π': ['∏'], 'Δ': ['∆'], 'Σ': ['∑'], 'ℝ': ['R'], 'ℕ': ['N'], 'ℤ': ['Z'], 'ℚ': ['Q'],
            'ℂ': ['C'], '𝔼': ['E'], 'ℙ': ['P'], '𝟙': ['1'], '≃': ['≈'], '≅': ['≈'], '⇔': ['⟺'],
            'ϕ': ['φ'], 'ϑ': ['θ'], 'ϱ': ['ρ'], 'ς': ['σ'], '⟨': ['<'], '⟩': ['>'], '•': ['·'],
-           '⋅': ['·'], '∼': ['~'], '~': ['∼'], '″': ['"'], 'ε': ['ϵ'], '⊇': ['⊃'], '≽': ['≻'], '≼': ['≺']}
+           '⋅': ['·'], '∼': ['~'], '~': ['∼'], '″': ['"'], 'ε': ['ϵ'], '⊇': ['⊃'], '≽': ['≻'], '≼': ['≺'],
+           '，': [','], '：': [':'], '；': [';'], '！': ['!'], '？': ['?'], '（': ['('], '）': [')'], '．': ['.']}
 
 
 class Var:
@@ -256,6 +347,9 @@ def make_var(ch, A, base, ppu, src='?', gid=''):
     return v
 
 
+STAND_IN_RANK = {'G': 1, 'Y': 0}      # of a Han character's glyphs only the best rank present is drawn (own: 2)
+
+
 class Lib:
     """Glyph library.  index.json: {"glyphs": [{id, ch, file, base, ppu, src, w, mw, on}]}
     base = baseline row (px from top of PNG), ppu = pixels per x-height unit,
@@ -267,11 +361,14 @@ class Lib:
         self.dir = libdir
         self.meta = {}
         self.hand = {}                # calibrated habits (style.json), applied by set_library()
+        self.layout = {}              # measured on lines that mix Chinese and English: see measured_layout()
         if libdir:
             sp = os.path.join(libdir, 'style.json')
             if os.path.exists(sp):
                 try:
-                    self.hand = json.load(open(sp, encoding='utf-8')).get('params', {})
+                    st = json.load(open(sp, encoding='utf-8'))
+                    self.hand = st.get('params', {})
+                    self.layout = {k: st[k] for k in ('cjk', 'mixed') if st.get(k)}
                 except (ValueError, OSError):
                     self.hand = {}
             idx = json.load(open(os.path.join(libdir, 'index.json'), encoding='utf-8'))
@@ -292,9 +389,15 @@ class Lib:
 
     def _finalize(self):
         self.pw, self.pmw = {}, {}
-        for ch in self.by:
+        for ch, vs in self.by.items():
+            use = None
+            if is_han(ch) and len(vs) > 1:         # the writer's own copy, else a model's (han_fill.py), else a font's
+                rank = [STAND_IN_RANK.get(v.src, 2) for v in vs]
+                use = np.array([r == max(rank) for r in rank], float)
             for src, dst in ((self.w, self.pw), (self.mw, self.pmw)):
                 a = np.array(src[ch], float)
+                if use is not None:
+                    a = use * np.where(a.dot(use) > 0, a, 1.0)
                 if a.sum() <= 0:
                     a[:] = 1.0
                 dst[ch] = a / a.sum()
@@ -356,7 +459,7 @@ def pen_width(lib):
     percentile of the distance to the edge inside the ink is the width across a stroke (round dots and joins add
     little at that percentile).  Lines the engine draws itself (fraction bars, the root sign, rules) use it, so they
     look like the same pen as the letters."""
-    vs = [v for ch, vv in lib.by.items() if ch.isalnum() for v in vv if v.src not in ('Y', 'G')]
+    vs = [v for ch, vv in lib.by.items() if latin_alnum(ch) for v in vv if v.src not in ('Y', 'G')]
     if not vs:
         vs = [v for vv in lib.by.values() for v in vv]
     vs = vs[::max(1, len(vs) // 400)]
@@ -401,7 +504,7 @@ def gap_stats(lib):
     A variant cut with a wide margin sits far out in this distribution: that is the long gap readers notice."""
     R, L = [], []
     for ch, vs in lib.by.items():
-        if not ch.isalnum():
+        if not latin_alnum(ch):
             continue
         for v, w in zip(vs, lib.w[ch]):
             if w > 0:
@@ -422,7 +525,112 @@ def set_library(lib, calibrated=True):
     LIB = lib
     lib.gapstat = gap_stats(lib)
     lib.pen = pen_width(lib)
+    lib.cjk = cjk_frame(lib)
     set_hand(getattr(lib, 'hand', {}) if calibrated else {})
+
+
+@functools.lru_cache(None)
+def _print_font():
+    import pymupdf
+    return pymupdf.Font('china-s')
+
+
+@functools.lru_cache(8192)
+def printed(ch, size=200):
+    """(alpha, left, bottom) of a Chinese / Japanese character in PyMuPDF's own font, the offsets in ems (bottom: up,
+    from the baseline); None when the font lacks it"""
+    import pymupdf
+    f = _print_font()
+    if not f.has_glyph(ord(ch)):
+        return None
+    doc = pymupdf.open()
+    pg = doc.new_page(width=2 * size, height=2 * size)
+    tw = pymupdf.TextWriter(pg.rect)
+    tw.append((size / 2, 1.5 * size), ch, font=f, fontsize=size)
+    tw.write_text(pg)
+    pm = pg.get_pixmap(colorspace=pymupdf.csGRAY)
+    a = 1 - np.frombuffer(pm.samples, np.uint8).reshape(pm.h, pm.stride)[:, :pm.w].astype(np.float32) / 255
+    ys, xs = np.where(a > 0.4)
+    if len(ys) == 0:
+        return None
+    box = a[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    return box, (xs.min() - size / 2) / size, (1.5 * size - ys.max() - 1) / size
+
+
+def printed_box(ch, size=200):
+    """(width, height, bottom) of the printed character's ink in ems"""
+    r = printed(ch, size)
+    return None if r is None else (r[0].shape[1] / size, r[0].shape[0] / size, r[2])
+
+
+def cjk_ink(v):
+    """(left, right, bottom, top) of all the ink of a variant, in x-heights"""
+    if 'ink' not in v.cache:
+        m = v.A > 0.25
+        xs, ys = np.where(m.any(0))[0], np.where(m.any(1))[0]
+        v.cache['ink'] = ((xs[0] / v.ppu, (xs[-1] + 1) / v.ppu, (v.base - ys[-1] - 1) / v.ppu, (v.base - ys[0]) / v.ppu)
+                          if len(xs) else (0.0, v.w, -v.dep, v.top))
+    return v.cache['ink']
+
+
+def cjk_scale(v):
+    """(x-heights per em, height of the ink's centre above where print has it at that scale) of one variant against
+    the printed character, or None.  A character nearly without height or width (\u4e00) is measured by its length"""
+    r = printed_box(v.ch)
+    if r is None:
+        return None
+    l, rt, b, t = cjk_ink(v)
+    w, h = max(rt - l, 1e-3), max(t - b, 1e-3)
+    if min(w, h) / max(w, h) > 0.15 and min(r[:2]) / max(r[:2]) > 0.15:
+        k = math.sqrt(w * h / (r[0] * r[1]))
+    else:
+        k = max(w, h) / max(r[:2])
+    return k, (b + t) / 2, r[2] + r[1] / 2
+
+
+def cjk_frame(lib):
+    """(em, lift, width) of the writer's Chinese: x-heights per em, how much higher than in print it sits (x-heights),
+    the ink width of a normal character.  From their own characters when the library has enough, else from all"""
+    vs = [v for ch, vv in lib.by.items() if is_ideo(ch) for v in vv]
+    own = [v for v in vs if v.src not in STAND_IN_RANK]
+    vs = own if len(own) >= 8 else vs
+    ms = [(m, v) for m, v in ((cjk_scale(v), v) for v in vs[::max(1, len(vs) // 300)]) if m]
+    if not ms:
+        return None
+    em = float(np.median([m[0] for m, _ in ms]))
+    lift = float(np.median([m[1] - em * m[2] for m, _ in ms]))
+    return em, lift, float(np.median([(cjk_ink(v)[1] - cjk_ink(v)[0]) * em / m[0] for m, v in ms]))
+
+
+def cjk_level(v):
+    """(size factor, rise) that bring one variant to the writer's usual size and height for this character: somebody
+    who wrote one large and the next one small, or high in its box, does not write a line that way"""
+    fr, k = getattr(LIB, 'cjk', None), min(1.0, max(0.0, STYLE['cjk']['even']))
+    m = cjk_scale(v) if fr and k else None
+    if m is None:
+        return 1.0, 0.0
+    f = min(1.8, max(0.55, fr[0] / m[0])) ** k
+    mid = fr[1] + fr[0] * m[2]
+    return f, mid + (1 - k) * (m[1] - mid) - m[1] * f
+
+
+def cjk_box(v, size, bold, color, jit=1.0):
+    """one Chinese / Japanese character.  Its box ends with its ink (a narrow character's with part of the room a
+    normal one takes); the room to the next one is the line's (cjk_gap)"""
+    cj = STYLE['cjk']
+    f, rise = cjk_level(v)
+    s = size * f * (1 + rn(cj['jit_size'] * jit))
+    rn(0.0)                                       # (as many draws as a Latin letter)
+    l, r, b, t = cjk_ink(v)
+    w = (r - l) * s
+    fr = getattr(LIB, 'cjk', None)
+    slot = w + min(1.0, max(0.0, cj['grid'])) * max(0.0, (fr[2] if fr else 0.0) * size - w)
+    y = rise * size + rn(cj['jit_y'] * jit) * size
+    it = dict(k='g', v=v, x=(slot - w) / 2 - l * s, y=y, s=s, sx=1.0, sy=1.0, rot=rn(cj['jit_rot'] * jit),
+              sh=rn(0.01 * jit), bold=bold, color=color)
+    box = Box(slot + rn(cj['jit_space'] * jit) * size, t * s + y, -b * s - y)
+    box.items.append(it)
+    return box
 
 
 def gap_bounds(kind, size=1.0):
@@ -493,17 +701,19 @@ def glyph_box(ch, size=1.0, bold=False, mathmode=False, color=(0, 0, 0), ls=None
     ch = CHAR_MAP.get(ch, ch)
     if ch == ' ':
         return Box(0.55 * size)
+    hab = mh if mathmode else HAND.__getitem__          # a formula's glyphs have habits of their own
     if ls is None:
-        ls = HAND['letter_space']
+        ls = hab('letter_space')
     v = LIB.pick(ch, mathmode)
     if v is None:
         return Box(0.6 * size, 1.0 * size, 0)
-    H = HAND
-    s = size * (1 + rn(H['jit_size'] * jit))
-    sx = H['width_scale'] * (1 + rn(H['jit_width'] * jit))
-    it = dict(k='g', v=v, x=0.02 * size - v.cl * s * sx, y=rn(H['jit_y'] * jit) * size, s=s, sx=sx, sy=1.0,
-              rot=rn(H['jit_rot'] * jit), sh=H['slant'] + rn(H['jit_shear'] * jit), bold=bold, color=color)
-    b = Box((v.cr - v.cl) * s * sx + (ls + rn(H['jit_space'] * jit)) * size + 0.02 * size, v.top * s, v.dep * s)
+    if is_ideo(ch):
+        return cjk_box(v, size, bold, color, jit)
+    s = size * (1 + rn(hab('jit_size') * jit))
+    sx = hab('width_scale') * (1 + rn(hab('jit_width') * jit))
+    it = dict(k='g', v=v, x=0.02 * size - v.cl * s * sx, y=rn(hab('jit_y') * jit) * size, s=s, sx=sx, sy=1.0,
+              rot=rn(hab('jit_rot') * jit), sh=hab('slant') + rn(hab('jit_shear') * jit), bold=bold, color=color)
+    b = Box((v.cr - v.cl) * s * sx + (ls + rn(hab('jit_space') * jit)) * size + 0.02 * size, v.top * s, v.dep * s)
     b.items.append(it)
     return b
 
@@ -684,15 +894,21 @@ class St:
         return St(self.size, self.display, self.bold, self.level, color)
 
 
+def line_space(name, st):
+    """(value, name) of rel_space or bin_space: a formula in a line of text may have its own"""
+    v = None if st.display else HAND['inline_' + name]
+    return (HAND[name], name) if v is None else (v, 'inline_' + name)
+
+
 def mspace(a, b, st):
     small = st.level > 0
     s, name = 0.0, None
     if a is None:
         return 0.0
     if a == 'rel' or b == 'rel':
-        s, name = (0.12, None) if small else (HAND['rel_space'], 'rel_space')
+        s, name = (0.12, None) if small else line_space('rel_space', st)
     elif a == 'bin' or b == 'bin':
-        s, name = (0.06, None) if small else (HAND['bin_space'], 'bin_space')
+        s, name = (0.06, None) if small else line_space('bin_space', st)
     elif a == 'punct':
         s, name = (0.08, None) if small else (HAND['punct_space'], 'punct_space')
     elif (a == 'op' and b in ('ord', 'open', 'op')) or (b == 'op' and a in ('ord', 'close')):
@@ -1293,7 +1509,7 @@ def norm_bar(st):
     """'‖' drawn as two parallel brush strokes (two separate '|' glyphs splay into Λ or read as 1/)."""
     s = st.size
     top, bot = HAND['norm_top'] * s, -HAND['norm_bot'] * s
-    slant = rn(0.04) * s + HAND['slant'] * (top - bot)
+    slant = rn(0.04) * s + mh('slant') * (top - bot)
     gap = HAND['norm_gap'] * s
     b = Box(gap + 0.52 * s, top, -bot)
     for k, x in enumerate((0.16 * s, 0.16 * s + gap)):
@@ -1365,8 +1581,8 @@ def scaled_glyph(ch, top, bot, st, wmax=None):
     sy_total = H / (v.top + v.dep)
     s = min(sy_total, st.size * 1.15)
     sx = 1.0 + rn(0.04)
-    it = dict(k='g', v=v, x=0.03 * st.size, y=0.0, s=s, sx=sx, sy=sy_total / s, rot=rn(0.4 * HAND['jit_rot']),
-              sh=HAND['slant'] + rn(0.55 * HAND['jit_shear']), bold=st.bold, color=st.color)
+    it = dict(k='g', v=v, x=0.03 * st.size, y=0.0, s=s, sx=sx, sy=sy_total / s, rot=rn(0.4 * mh('jit_rot')),
+              sh=mh('slant') + rn(0.55 * mh('jit_shear')), bold=st.bold, color=st.color)
     it['y'] = bot + v.dep * sy_total
     b = Box(v.w * s * sx + 0.1 * st.size, top, -bot)
     b.items.append(it)
@@ -1442,7 +1658,7 @@ def accent_box(c, st, kind):
         sc = width / v.w
         sc_y = min(sc, 0.75 * s / max(v.top + v.dep, 0.1))
         it = dict(k='g', v=v, x=(c.w - width) / 2 + 0.05 * s, y=c.h + 0.12 * s + v.dep * sc_y, s=sc_y,
-                  sx=sc / sc_y, sy=1.0, rot=rn(0.8 * HAND['jit_rot']), sh=0.0, bold=st.bold, color=st.color)
+                  sx=sc / sc_y, sy=1.0, rot=rn(0.8 * mh('jit_rot')), sh=0.0, bold=st.bold, color=st.color)
         box.items.append(it)
         box.h = c.h + 0.12 * s + (v.top + v.dep) * sc_y
     elif kind in ('bar', 'underline'):
@@ -1526,8 +1742,8 @@ def bigop(ch, st, integral=False):
     sc = hgt / (v.top + v.dep)
     cy = HAND['axis'] * s
     ybase = cy - hgt / 2 + v.dep * sc
-    it = dict(k='g', v=v, x=0.03 * s, y=ybase, s=sc, sx=1 + rn(0.04), sy=1.0, rot=rn(0.6 * HAND['jit_rot']),
-              sh=HAND['slant'] + rn(0.55 * HAND['jit_shear']), bold=st.bold, color=st.color, tags=('bigop',))
+    it = dict(k='g', v=v, x=0.03 * s, y=ybase, s=sc, sx=1 + rn(0.04), sy=1.0, rot=rn(0.6 * mh('jit_rot')),
+              sh=mh('slant') + rn(0.55 * mh('jit_shear')), bold=st.bold, color=st.color, tags=('bigop',))
     b = Box(v.w * sc * it['sx'] + 0.12 * s, cy + hgt / 2, -(cy - hgt / 2))
     b.items.append(it)
     b.tall = st.display
@@ -1566,7 +1782,7 @@ def raised_box(ch, st):
     ink = b.h + b.d
     if ink < 0.05:
         return b
-    return scale_box(b, RAISED_INK.get(ch, 0.6) * st.size * (1 + rn(HAND['jit_size'])) / ink)
+    return scale_box(b, RAISED_INK.get(ch, 0.6) * st.size * (1 + rn(mh('jit_size'))) / ink)
 
 
 def attach(base, sup, sub, primes, st, limits, cls, raised=False):
@@ -2152,15 +2368,77 @@ def find_close(s, start):
     return -1
 
 
+def is_cjk(ch):
+    """a Han character, kana, or full-width punctuation / form: written one by one, a line may break between them"""
+    o = ord(ch)
+    return (0x4E00 <= o <= 0x9FFF or 0x3400 <= o <= 0x4DBF or 0x20000 <= o <= 0x2FFFF or 0xF900 <= o <= 0xFAFF or
+            0x3000 <= o <= 0x30FF or 0xFF00 <= o <= 0xFFEF or 0x3100 <= o <= 0x312F)
+
+
+def is_han(ch):
+    """a Han character (no kana, no punctuation)"""
+    o = ord(ch)
+    return 0x4E00 <= o <= 0x9FFF or 0x3400 <= o <= 0x4DBF or 0x20000 <= o <= 0x2FFFF or 0xF900 <= o <= 0xFAFF
+
+
+def is_ideo(ch):
+    """a Han character or kana: written in a square of its own (no punctuation)"""
+    o = ord(ch) if len(ch) == 1 else 0
+    return o > 0 and (is_han(ch) or 0x3041 <= o <= 0x3096 or 0x30A1 <= o <= 0x30FA or 0x3105 <= o <= 0x312F)
+
+
+def latin_alnum(ch):
+    """a letter or digit of an alphabet (Han characters count as alphanumeric to Python, not here)"""
+    return ch.isalnum() and not is_cjk(ch)
+
+
+# a line does not start with these (they stay with the character before) nor end with the openers (W3C clreq)
+CJK_NO_START = set('，。、；：？！）」』】》〉〕｝］”’…‥—·・％‰°℃～ー々〻ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ'
+                   ',.;:!?)]}%')
+CJK_NO_END = set('（「『【《〈〔｛［“‘([{')
+CJK_FULL_PUNCT = set('，。、；：？！')        # written in a corner of their cell: room after them
+
+
+def cjk_tokens(part):
+    """a run of text without spaces that holds CJK -> [(text, has CJK)]: each Han character / kana its own token, a
+    Latin run one token; closing punctuation joins the token before it, opening punctuation the token after it"""
+    out = []
+    for ch in part:
+        c = is_cjk(ch)
+        end = out[-1][0][-1] if out else ''
+        if out and (ch in CJK_NO_START or end in CJK_NO_END or
+                    (not c and not out[-1][1] and end not in CJK_FULL_PUNCT)):
+            out[-1] = [out[-1][0] + ch, out[-1][1] or (c and ch not in CJK_NO_START)]
+            continue
+        out.append([ch, c and ch not in CJK_NO_START and ch not in CJK_NO_END])
+    return [(t, c or any(is_cjk(x) and x not in CJK_NO_START and x not in CJK_NO_END for x in t)) for t, c in out]
+
+
+def cjk_gap(a_cjk, b_cjk, a_text, size, math=False):
+    """the room before a token after another: between two CJK tokens, between CJK and Latin (math: a formula), plus
+    room after full-width punctuation"""
+    cj, mx = STYLE['cjk'], STYLE['mixed']
+    g = cj['gap'] if (a_cjk and b_cjk) else mx['cjk_math' if math else 'cjk_latin']
+    if a_text and a_text[-1] in CJK_FULL_PUNCT:
+        g = cj['gap'] + cj['punct']
+    return (g + rn(cj['jit_space'])) * size
+
+
 def word_box(word, size, bold, color):
     """a word: its letters share an offset, a shear and a size.  The offset is the word's own share of the word-level
     wobble; the rest is the line's smooth drift (line_drift), so the two together keep word_dy"""
     box = Box(0.0, 0.0, 0.0)
-    wdy = rn(HAND['word_dy'] * math.sqrt(1.0 - min(1.0, max(0.0, HAND['drift_share'])))) * size
-    wsh = rn(HAND['word_shear'])
-    wsize = 1 + rn(HAND['word_size'])
+    play = 0.0 if any(is_ideo(ch) for ch in word) else 1.0     # one Chinese character is no word: cjk_box varies it
+    wdy = rn(play * HAND['word_dy'] * math.sqrt(1.0 - min(1.0, max(0.0, HAND['drift_share'])))) * size
+    wsh = rn(play * HAND['word_shear'])
+    wsize = 1 + rn(play * HAND['word_size'])
+    cs = STYLE['cjk']['size']
+    prev = ''
     for ch in word:
-        g = glyph_box(ch, size * wsize, bold, False, color)
+        if prev and (is_cjk(prev) or is_cjk(ch)):      # a character and the punctuation written with it
+            box.w += STYLE['cjk']['gap'] * size
+        prev = ch
+        g = glyph_box(ch, size * wsize * (cs if is_cjk(ch) else 1.0), bold, False, color)
         for it in g.items:
             it['sh'] += wsh
         box.add(g, box.w, wdy)
@@ -2182,7 +2460,7 @@ def clip_letter_gaps(box, size):
         if it['k'] != 'g':
             prev = None
             continue
-        if prev is not None and prev['v'].ch.isalnum() and it['v'].ch.isalnum():
+        if prev is not None and latin_alnum(prev['v'].ch) and latin_alnum(it['v'].ch):
             g = ink_left(it) - ink_right(prev)
             d = min(b[1], max(b[0], g)) - g
             if d:
@@ -2221,6 +2499,7 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
     pending_gap = 0.0
     glue = False
     words = False          # the last chunk ends with a word of text (its gap to the next word is clipped)
+    last = [False, '']     # the last chunk ends with CJK (and with this text; '' = a formula)
     pidx, occ = [0], {}
 
     def part_key(word=None):
@@ -2250,29 +2529,51 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                     pending_gap = space_w()
                     glue = False
                     continue
-                part_key(norm_word(part))
-                wb = word_box(part, size, bold, col)
-                if hl:
-                    mark_hl(wb)
-                if glue and chunks:
-                    chunks[-1][0] = hcat(chunks[-1][0], wb, 0.0)
-                elif chunks:
-                    chunks.append([wb, clip_word_gap(chunks[-1][0], wb, pending_gap, size) if words else pending_gap])
-                else:
-                    chunks.append([wb, 0.0])
-                glue = True
-                words = True
-                pending_gap = 0.0
+                toks = cjk_tokens(part) if any(is_cjk(ch) for ch in part) else [(part, False)]
+                for ti, (tok, cj) in enumerate(toks):
+                    part_key(norm_word(tok))
+                    wb = word_box(tok, size, bold, col)
+                    if hl:
+                        mark_hl(wb)
+                    after = last[0] or last[1][-1:] in CJK_FULL_PUNCT      # room, and a line may break, after these
+                    if glue and chunks and not ti and tok[0] in CJK_NO_START and is_cjk(tok[0]):
+                        # punctuation after bold or coloured text or math: it stays with what it follows
+                        chunks[-1][0] = hcat(chunks[-1][0], wb, STYLE['cjk']['gap'] * size)
+                    elif ti and chunks:                    # a CJK token: a line may break before it
+                        chunks.append([wb, cjk_gap(last[0], cj, last[1], size, last[1] == '')])
+                    elif glue and chunks and (cj or after):
+                        chunks.append([wb, cjk_gap(last[0], cj, last[1], size, last[1] == '')])
+                    elif glue and chunks:
+                        chunks[-1][0] = hcat(chunks[-1][0], wb, 0.0)
+                    elif chunks:
+                        g = pending_gap
+                        number = len(chunks) == 1 and re.fullmatch(r'\d+(\.\d+)*[.)]?', last[1])
+                        if number and bold_all and STYLE['mixed'].get('on'):     # a heading's number
+                            g = STYLE['mixed']['number'] * size
+                        elif words and not cj and not after:
+                            g = clip_word_gap(chunks[-1][0], wb, pending_gap, size)
+                        elif cj != last[0] and not (number and bold_all):
+                            # a space typed between Chinese and Latin / math (after a heading's number: as typed)
+                            g = cjk_gap(last[0], cj, last[1], size, last[1] == '')
+                        chunks.append([wb, g])
+                    else:
+                        chunks.append([wb, 0.0])
+                    last[:] = [cj, tok]
+                    glue = True
+                    words = True
+                    pending_gap = 0.0
         else:
             part_key(norm_word(content))
-            st = St(size, False, bold, 0, col)
+            st = St(size * HAND['math_size'], False, bold, 0, col)
             mc = hchunks(math_atoms(content, st), st)
             if hl:
                 for bx, _ in mc:
                     mark_hl(bx)
             for k, (bx, g) in enumerate(mc):
                 if k == 0:
-                    if glue and chunks:
+                    if chunks and (last[0] or last[1][-1:] in CJK_FULL_PUNCT):     # math after CJK, a space typed
+                        chunks.append([bx, cjk_gap(last[0], False, last[1], size, True)])  # or not: its own chunk
+                    elif glue and chunks:
                         chunks[-1][0] = hcat(chunks[-1][0], bx, 0.03 * size)
                     else:
                         chunks.append([bx, pending_gap if chunks else 0.0])
@@ -2280,6 +2581,7 @@ def para_chunks(text, size=1.0, color=None, bold_all=False, key=None, wsalt=None
                     chunks.append([bx, g])
             glue = True
             words = False
+            last[:] = [False, '']
             pending_gap = 0.0
     return chunks
 
@@ -2472,7 +2774,10 @@ def parse_blocks(text, spans=None):
     def endpara():
         nonlocal para
         if para:
-            blocks.append(('para', ' '.join(para)))
+            t = para[0]
+            for nx in para[1:]:        # lines join with a space, but not between two CJK characters
+                t += ('' if t and nx and is_cjk(t[-1]) and is_cjk(nx[0]) else ' ') + nx
+            blocks.append(('para', t))
             para = []
     i = 0
     while i < len(lines):
@@ -2843,7 +3148,7 @@ def shape_blocks(blocks, seed, ids=None, look=None, cache=None):
                 text = b[2]
             sh['chunks'] = para_chunks(text, size=sc, color=col, key=key, wsalt=ws)
         elif k == 'display':
-            st = St(sc, True, False, 0, block_color(look, bid, k, 'body'))
+            st = St(sc * HAND['math_size'], True, False, 0, block_color(look, bid, k, 'body'))
             boxes = []
             for j, (al, src) in enumerate(b[1]):
                 if key:
@@ -3204,12 +3509,20 @@ def build_items(blocks, colw, seed, ids=None, look=None):
     return items_from_shapes(shape_blocks(blocks, seed, ids, look), colw)
 
 
+def line_base(it):
+    """a text line's baseline below the top of its space.  Lines set closer than usual ("leading") share what is
+    missing between the room above and below, so the first line under a heading's rule or a table keeps clear of it"""
+    tight = max(0.0, NOM_ASC + NOM_DEP + 0.25 - it.lead)
+    return item_height(it) - max(NOM_DEP, it.line.dep) - 0.12 + 0.6 * tight
+
+
 def item_height(it):
     if it.kind in ('gap', 'rule'):
         return it.h
     if it.kind == 'line':
         ln = it.line
-        return max(it.lead, ln.asc + ln.dep + 0.25)
+        # lines closer than NOM_ASC + NOM_DEP + 0.25 only when "leading" asks for it; a tall formula keeps its room
+        return max(it.lead, min(it.lead, NOM_ASC + NOM_DEP + 0.25) + ln.asc - NOM_ASC + ln.dep - NOM_DEP)
     if it.kind == 'display':
         return it.pad_top + it.box.h + it.box.d + it.pad_bot
     if it.kind == 'fig':

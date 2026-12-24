@@ -11,6 +11,9 @@ prints what to do next.  The work folder (default hwcs/) keeps the state in hwcs
                  extract glyphs and habits from the filled template pages (every template of this work folder),
                  check the library (one review image), check coverage
   hwcs.py supplement [--chars "..."]    a short template with only what is missing (or these characters)
+  hwcs.py han    [--device cpu|mps|cuda]
+                 with --sdt DIR: the simplified Chinese characters the library lacks, written in the writer's style
+                 by a model (han_fill.py; ingest does it by itself); lists those the writer has to write
   hwcs.py render [--preview] [--final NAME]
                  render, then the automated check and a few spot crops; --final also zips the library.
                  The previous render moves to out/prev/; after an edit, out/qa/compare.png shows before | after
@@ -28,7 +31,8 @@ prints what to do next.  The work folder (default hwcs/) keeps the state in hwcs
                  traced in the writer's pen, its lettering left out to be written again
   hwcs.py status                        where things are
 
---work DIR (before the command name) uses another work folder.  The scripts called are listed in SKILL.md;
+--work DIR (before the command name) uses another work folder.  --sdt DIR (before the command name, remembered):
+the folder of the SDT model for Chinese characters.  The scripts called are listed in SKILL.md;
 run them directly for anything these commands do not cover.
 """
 import argparse, glob, json, os, shutil, subprocess, sys, time, zipfile
@@ -200,6 +204,8 @@ def cmd_plan(a, st):
         args += ['--library', st['library']]
     if getattr(a, 'preview', False):
         args.append('--preview')
+    if st['sdt']:
+        args.append('--sdt')
     out, dt = run(args)
     plan = json.load(open(os.path.join(out_dir, 'plan.json'), encoding='utf-8'))
     if plan.get('layout'):
@@ -229,15 +235,35 @@ def cmd_ingest(a, st):
         args.append('--add-again')
     run(args)
     st['library'] = lib
+    missing = coverage(st, quiet=bool(st['sdt']))
+    if st['sdt']:
+        import hwcs_engine as E
+        if any(E.is_han(ch) for ch in missing):
+            cmd_han(a, st)
+        else:
+            coverage(st)
+
+
+def cmd_han(a, st):
+    st.need('content', 'config', 'library')
+    if not st['sdt']:
+        raise SystemExit('which SDT folder? hwcs.py --sdt DIR han  (sdt/, weights/*.pth, data/Chinese_content.pkl)')
+    print('   Chinese characters with SDT')
+    out_dir = st.W('han')
+    run([script('han_fill.py'), 'fill', '--library', st['library'], '--content', st['content'], '--config', st['config'],
+         '--figures', st['figures'], '--out', out_dir, '--sdt', st['sdt'], '--device', getattr(a, 'device', 'cpu')])
     coverage(st)
 
 
-def coverage(st):
-    print('5. coverage')
+def coverage(st, quiet=False):
+    if not quiet:
+        print('5. coverage')
     miss_file = st.W('missing.txt')
     out, _ = run([script('qa.py'), 'coverage', '--content', st['content'], '--library', st['library'],
                   '--config', st['config'], '--figures', st['figures'], '--out', miss_file], quiet=True)
     missing = open(miss_file, encoding='utf-8').read().strip() if os.path.exists(miss_file) else ''
+    if quiet:
+        return missing
     if missing:
         print(f'   NO GLYPH for: {missing}')
         print('\nNEXT: hwcs.py supplement (a short template with only these, in their own hand); image generation '
@@ -264,7 +290,7 @@ def cmd_supplement(a, st):
     else:
         out, _ = run([script('plan_template.py'), '--content', st['content'], '--config', st['config'],
                       '--figures', st['figures'], '--library', st['library'], '--out', out_dir,
-                      '--effort', st['effort'] or 'standard'])
+                      '--effort', st['effort'] or 'standard'] + (['--sdt'] if st['sdt'] else []))
         plan = json.load(open(os.path.join(out_dir, 'plan.json'), encoding='utf-8'))
         lay = plan.get('layout')
         if not lay:
@@ -626,6 +652,7 @@ def cmd_status(a, st):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--work', default='hwcs', help='work folder (default hwcs)')
+    ap.add_argument('--sdt', metavar='DIR', help='folder of the SDT model for Chinese characters (remembered)')
     sp = ap.add_subparsers(dest='cmd', required=True)
     p = sp.add_parser('start')
     p.add_argument('sheet')
@@ -644,6 +671,8 @@ def main():
                    '(default: they replace that page\'s earlier glyphs)')
     p = sp.add_parser('supplement')
     p.add_argument('--chars', help='boxes for exactly these characters (default: whatever the sheet still lacks)')
+    p = sp.add_parser('han')
+    p.add_argument('--device', default='cpu', help='cpu, mps (Apple GPU) or cuda')
     p = sp.add_parser('render')
     p.add_argument('--preview', action='store_true', help='fast 200-dpi draft')
     p.add_argument('--final', metavar='NAME', help='also zip the library as NAME_handwriting_library.zip')
@@ -673,8 +702,10 @@ def main():
     sp.add_parser('status')
     a = ap.parse_args()
     st = State(os.path.abspath(a.work))
+    if a.sdt:
+        st['sdt'] = os.path.abspath(os.path.expanduser(a.sdt))
     t0 = time.time()
-    {'start': cmd_start, 'plan': cmd_plan, 'ingest': cmd_ingest, 'supplement': cmd_supplement,
+    {'start': cmd_start, 'plan': cmd_plan, 'ingest': cmd_ingest, 'supplement': cmd_supplement, 'han': cmd_han,
      'render': cmd_render, 'status': cmd_status, 'elements': cmd_elements, 'edit': cmd_edit,
      'editor': cmd_editor, 'sketch': cmd_sketch}[a.cmd](a, st)
     if a.cmd not in ('status', 'elements', 'edit', 'editor', 'sketch'):

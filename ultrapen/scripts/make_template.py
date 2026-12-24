@@ -15,7 +15,7 @@ holds the page geometry, so A4 and Letter pages are read alike.  Generated
 templates also carry template-id bits, so a page from another template is never read with the wrong layout.
 Also writes <out>_natural.pdf (pages 4-5 only) for writers who already have a glyph library.
 """
-import argparse, io, json, os, sys
+import argparse, io, json, os, re, sys
 import pymupdf as fitz
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -116,6 +116,16 @@ def R(x, y, w, h):
     return fitz.Rect(x * MM, y * MM, (x + w) * MM, (y + h) * MM)
 
 
+def put_text(pg, fn, fontfile, x, y, text, size, color):
+    """print a line; Chinese characters in the built-in Chinese font, the rest in fn"""
+    han = r'\u3000-\u303f\u3400-\u9fff\uff00-\uffef'
+    face = fitz.Font(fontfile=fontfile) if fontfile else fitz.Font(fn)
+    for run in re.findall(f'[{han}]+|[^{han}]+', text):
+        cjk = run[0] >= '\u3000'
+        pg.insert_text(fitz.Point(x, y), run, fontname='china-s' if cjk else fn, fontsize=size, color=color)
+        x += size * len(run) if cjk else face.text_length(run, size)
+
+
 def page_frame(doc, fontfile, page_no, npages, title, template_id, lines, title_y=23.2, line_y=27.6, tid=None):
     pg = doc.new_page(width=PAGE_W * MM, height=PAGE_H * MM)
     if fontfile:
@@ -135,8 +145,8 @@ def page_frame(doc, fontfile, page_no, npages, title, template_id, lines, title_
             pg.draw_rect(r, color=(0, 0, 0), fill=(0, 0, 0), width=0)
         else:
             pg.draw_rect(r, color=(0.55, 0.55, 0.55), width=0.4)
-    pg.insert_text(fitz.Point(20 * MM, title_y * MM), f'{title}  -  page {page_no}/{npages}  -  {template_id}',
-                   fontname=fn, fontsize=9, color=(0.2, 0.2, 0.2))
+    put_text(pg, fn, fontfile, 20 * MM, title_y * MM, f'{title}  -  page {page_no}/{npages}  -  {template_id}', 9,
+             (0.2, 0.2, 0.2))
     for k, ln in enumerate(lines):
         pg.insert_text(fitz.Point(20 * MM, (line_y + 2.6 * k) * MM), ln, fontname=fn, fontsize=5.6,
                        color=(0.35, 0.35, 0.35))
@@ -214,8 +224,9 @@ def build_cells(doc, fontfile, pchars, page_no, npages, template_id, title, tid=
         x0 = GRID_X0 + c * PITCH_X
         y0 = GRID_Y0 + r * PITCH_Y
         ax, ay = round(x0 + 0.5, 3), y0 + LABEL_H
-        pg.insert_text(fitz.Point((ax + 1.0) * MM, (y0 + 3.2) * MM), ch, fontname=fn, fontsize=8.5,
-                       color=(0.35, 0.35, 0.35))
+        cjk = len(ch) == 1 and 0x2E80 <= ord(ch) <= 0xFFEF      # a Han label: PyMuPDF's own CJK font
+        pg.insert_text(fitz.Point((ax + 1.0) * MM, (y0 + 3.2) * MM), ch, fontname='china-s' if cjk else fn,
+                       fontsize=8.5, color=(0.35, 0.35, 0.35))
         hint = CS.HINTS.get(ch)
         if hint:
             pg.insert_text(fitz.Point((ax + 5.0) * MM, (y0 + 3.0) * MM), hint, fontname=fn, fontsize=4.3,
@@ -252,9 +263,15 @@ def ruled_line(pg, y_base):
 
 def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, items=None, tid=None, part=None,
                   custom=False):
-    """one page of natural writing.  items: sentences (text) or formula dicts {'latex', 'mathtext'|'png'}"""
+    """one page of natural writing.  items: sentences (text), lines that mix Chinese and English
+    ({'mixed': markup, 'prompt': what is printed}) or formula dicts {'latex', 'mathtext'|'png'}"""
     if kind == 'text':
-        if custom:
+        if any(isinstance(it, dict) for it in items or []):
+            intro = [f'NATURAL WRITING{part or ""} - lines from YOUR cheat sheet.  Copy each one on the ruled line under it',
+                     'exactly the way you would write it on the sheet: Chinese and English with the room and the sizes you always give',
+                     'them (the printed spaces mean nothing), small letters about as tall as the dashed line.  One line each.  '
+                     'Same pen as the boxes.  A skipped line is ignored.']
+        elif custom:
             intro = [f'NATURAL WRITING{part or ""} - lines from YOUR cheat sheet.  Copy each one on the ruled line under it',
                      'exactly the way you would write it on the sheet: your usual spacing and slant, small letters about as',
                      'tall as the dashed line, tails below the solid line.  Do not imitate the printed letters.  Same pen as the boxes.  '
@@ -292,7 +309,10 @@ def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, item
             except Exception:                        # no matplotlib: the LaTeX source is printed instead
                 pngs = []
     for k, it in enumerate(items):
-        if kind == 'text':
+        if isinstance(it, dict) and 'mixed' in it:
+            put_text(pg, fn, fontfile, (NAT_X0 + 1) * MM, (y + 3.3) * MM, f"{k + 1}.  {it['prompt']}", 9.5,
+                     (0.45, 0.45, 0.45))
+        elif kind == 'text':
             pg.insert_text(fitz.Point((NAT_X0 + 1) * MM, (y + 3.3) * MM), f'{k + 1}.  {it}', fontname=fn, fontsize=9.5,
                            color=(0.45, 0.45, 0.45))
         else:
@@ -312,7 +332,10 @@ def build_natural(doc, fontfile, page_no, npages, template_id, title, kind, item
         ruled_line(pg, base)
         crop = [NAT_X0, top, round(NAT_X1 - NAT_X0, 3), y + G['pitch'] - top]
         ln = {'kind': kind, 'crop_mm': crop, 'base_mm': base, 'guides_mm': [base, base - NAT_XH], 'xh_mm': NAT_XH}
-        ln['text' if kind == 'text' else 'latex'] = it if kind == 'text' else it['latex']
+        if isinstance(it, dict) and 'mixed' in it:
+            ln.update(kind='mixed', text=it['mixed'])
+        else:
+            ln['text' if kind == 'text' else 'latex'] = it if kind == 'text' else it['latex']
         lines.append(ln)
         y += G['pitch']
     return {'page': page_no, 'kind': 'lines', 'lines': lines}
@@ -322,7 +345,7 @@ def build(chars, out_pdf, template_id, title, natural=True, sentences=None, form
           natural_pdf=None, paper=None):
     """chars: box characters in page order (repeats allowed).
     natural: add natural-writing pages; sentences / formulas: the lines to write (None = the built-in sets,
-    [] = no page of that kind).  formulas: dicts {'latex': engine LaTeX, 'mathtext': matplotlib prompt} or
+    [] = no page of that kind; sentences may hold {'mixed': markup, 'prompt': text}: lines of Chinese and English).  formulas: dicts {'latex': engine LaTeX, 'mathtext': matplotlib prompt} or
     {'latex', 'png': prompt image bytes, 'mm_per_px': its scale}.  tid: print template-id bits (generated
     templates).  natural_pdf: also write <out>_natural.pdf with the natural pages alone (default: built-in set).
     paper: 'A4' or 'Letter' (see set_paper; default: the paper set last, A4 at first)."""

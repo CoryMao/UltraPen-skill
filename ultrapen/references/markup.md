@@ -28,6 +28,15 @@ One block per line. Consecutive plain lines join into one paragraph (like Markdo
 Inline: `**bold**`, `$x^2$` math, `` `code` ``, `[[#d01c1c|coloured text]]` (or `[[name|..]]` from
 `palette`/`colors`). Escapes: `\$ \* \` \[ \] \\`.
 
+**Chinese / Japanese** text needs no markup: Han characters and kana are written one by one and a line may
+break between any two of them, but never before closing punctuation (，。、；：？！）」 …) nor after opening
+punctuation (（「“ …); consecutive lines join without a space between two of them. The room between them, next
+to Latin words and math, and after full-width punctuation, their size and how evenly they stand in the line are
+`"cjk"` and `"mixed"` in `config.json`; nothing measured on the writer's Latin letters is applied to them.
+Chinese, English and formulas each have their own layout (**Three scripts on one line**, below).
+The writer's own Han characters come from their templates (the box pages label them); until they have written
+them, stand-ins from an open handwriting font fill in (SKILL.md step 3), and `qa.py check` lists them.
+
 `**bold**` in text (and `\textbf` from LaTeX) is written in the normal pen with a highlighter stroke behind
 it (`"bold": "highlight"`, colour `colors.highlight`): fake-bold handwriting looks unnatural. Headings and
 `\mathbf` stay heavy.
@@ -90,7 +99,8 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
              "rule": "#000000", "header": "#000000", "highlight": "#ffe45c"},
   "palette": {"accent": "#d01c1c"},            // names usable in [[accent|text]] and \textcolor{accent}
   "sizes": {"section": 1.32, "subsection": 1.1, "bhead": 1.0},
-  "leading": 2.78,               // line spacing in x-heights
+  "leading": 2.78,               // line spacing in x-heights; dense Chinese 2.45 (below about 2.4 lines touch: tall
+                                 // formulas in a line always keep their room)
   "seed": 11, "render_seed": 99, // change to get a different random handwriting realisation
   "neat": 0,                     // 0..1: tidier than the writer measured: size and baseline wobble times (1 - neat)
   "bold": "highlight",           // **bold** text: "highlight" (highlighter behind normal writing), "heavy", "plain"
@@ -99,9 +109,44 @@ All keys are optional. The defaults are shown below; `tex_to_markup.py` / `pdf_t
   "pen_mm": null,                // e.g. 0.25: every stroke this wide on paper at any handwriting size (a normal
                                  // pen writing small: the dense, inky look); null: the writer's pen, as wide
                                  // relative to the letters as they wrote it, so small writing gets thin strokes
-  "hand": {}                     // override single handwriting habits (below), e.g. {"word_space": 0.9}
+  "cjk": {"size": 1.0, "gap": 0.16, "punct": 0.55, "grid": 0.5, "even": 0.85,
+          "jit_size": 0.03, "jit_y": 0.03, "jit_rot": 0.8, "jit_space": 0.03},
+                                 // Chinese / Japanese has its own layout; the "hand" habits, measured on Latin
+                                 // letters, do not apply to it.  size: factor of their glyphs; gap, punct: room
+                                 // (x-heights) between two of them, more after full-width punctuation; grid 0..1: room of a normal character for a narrow one; even 0..1:
+                                 // bring every character to its size and height in print, at the writer's scale
+                                 // (0: as written in the box); jit_*: what still differs between characters
+  "mixed": {"cjk_latin": 0.48, "cjk_math": 0.52, "number": 1.0, "limit": "auto",
+            "word_space": 0.5, "word_size": 0.03, "word_dy": 0.03, "word_shear": 0.015,
+            "jit_size": 0.03, "jit_y": 0.03, "rel_space": 0.45, "bin_space": 0.3},
+                                 // where the three meet (below)
+  "hand": {},                    // English: override single handwriting habits (below), e.g. {"word_space": 0.9}
+  "math": {}                     // formulas: the same for their own habits, e.g. {"size": 0.95, "slant": 0,
+                                 // "rel_space": 0.5, "sub_drop": 0.45}
 }
 ```
+
+**Three scripts on one line.** Chinese, English and formulas do not share a layout:
+
+| | Where its values come from | Set by hand in |
+|---|---|---|
+| Chinese | print proportions at the writer's own scale | `"cjk"` |
+| English | measured on the writer's sentences | `"hand"` |
+| Formulas | measured on the writer's formulas: raises, spacing, and the width and slant of the glyphs | `"math"` |
+| Where they meet | `cjk_latin`, `cjk_math`: room (x-heights) between a Chinese character and English / a formula | `"mixed"` |
+
+A writer's habits come from lines of English alone. Between evenly set characters the same word space and wobble
+tear a phrase apart ("batch   size" wider inside than around it), so on a sheet with more Chinese characters than
+English words (`"limit": "auto"`; `true` always, `false` never) the other keys of `"mixed"` are upper limits:
+`word_space`, `word_size`, `word_dy`, `word_shear`, `jit_size`, `jit_y` for English and the glyphs of formulas,
+`rel_space`, `bin_space` for formulas in a line (displays keep the writer's own), `number` the room after a
+heading's number. A habit set in `"hand"`, `"math"` or the editor wins over the limit.
+
+**Measured instead of limited:** when a sheet mixes the two a lot, its template also has lines that mix them
+(`plan_template.py`, 6 lines). Calibration reads from them the room between Chinese characters (`cjk.gap`),
+between them and English or a formula, between English words there, the size of the characters next to the letters
+(`cjk.size`) and how much English words vary there, and stores them in `LIB/style.json` under `"cjk"` and
+`"mixed"`. They replace the defaults and, on a Chinese sheet, the limits. A key set in `config.json` still wins.
 
 **No header:** `"header": {"text": "", "page_numbers": false}` draws no header line and keeps no room for it,
 so the columns start at the top margin. With either a text or page numbers the header takes its line.
@@ -120,7 +165,8 @@ moves on to the next region. The fit counts regions like columns (`pages` pages 
 
 `calibrate.py` measures the writer's habits from natural sentences and formulas and stores them in
 `LIB/style.json` (`params`; `evidence` says how many glyphs/lines each value rests on). `render_sheet.py`
-applies them automatically and prints `handwriting habits: calibrated`; `--uncalibrated` renders with the
+applies them automatically (a library calibrated by an older version: `calibrate.py --missing --library LIB`
+measures what it lacks from the lines it kept) and prints `handwriting habits: calibrated`; `--uncalibrated` renders with the
 defaults for comparison. `"hand"` in `config.json` overrides single values on top of that. All values are in
 x-heights unless noted. Every habit with its Chinese name, an explanation and example pictures:
 [habits.md](habits.md).
@@ -137,6 +183,9 @@ x-heights unless noted. Every habit with its Chinese name, an explanation and ex
 | `script_scale`, `sub_factor`, `script_digit` | 0.74, 1.0, 0.84 | script size; subscripts relative to superscripts; digits in scripts |
 | `sup_min`, `sup_max`, `sub_drop`, `sub_drop_op` | 0.62, 1.0, 0.38, 0.55 | superscript raise (min / cap for short bases); subscript drop. The measured raise usually rests on a few exponents of digits, so calibration keeps n/(n+4) of it and at most ±0.3 (`style.json` evidence `sup_raise`: `measured` / `applied`); `*`, `′`, `†` as superscripts do not use it |
 | `rel_space`, `bin_space` | 0.42, 0.32 | space around `= ≤ →` … / around `+ − ×` … |
+| `inline_rel_space`, `inline_bin_space` | none | the same for a formula in a line of text; none = as in displays |
+| `math_size` | 1.0 | size of formulas relative to the text around them |
+| `math_width_scale`, `math_slant`, `math_letter_space`, `math_jit_*` | none | width, slant, room and wobble of the glyphs of formulas; none = as in the text. Calibration measures the first two |
 | `paren_min`, `paren_drop` | 1.9, 0.38 | minimum `( )` height and how far it reaches below the baseline |
 | `bracket_min`, `bracket_drop` | 0, 0.38 | same for `[ ]` (0 = natural glyph height) |
 | `norm_top`, `norm_bot`, `norm_gap` | 1.6, 0.36, 0.3 | `‖` strokes: top, depth, distance |

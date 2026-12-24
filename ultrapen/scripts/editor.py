@@ -362,8 +362,7 @@ class Live:
             out = []
             try:
                 for label, extra in (('now', {}), ('new', hand)):
-                    E.HAND.update({k: (v if isinstance(E.DEFAULT_HAND[k], str) else float(v)) for k, v in extra.items()
-                                   if k in E.DEFAULT_HAND})
+                    E.override_hand(extra)
                     shapes = E.shape_blocks([b], sh.cfg['seed'], [i], sh.look)
                     items = [it for it in E.items_from_shapes(shapes, width) if it.kind != 'gap'][:4]
                     h = sum(E.item_height(it) for it in items) + 0.6

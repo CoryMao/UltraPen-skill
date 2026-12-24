@@ -11,6 +11,7 @@ import cv2
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SDT_NOTE = 'SDT'             # note of the Chinese characters han_fill.py had written by a model (source G)
 SRC_WEIGHT = {'T': 1.0, 'F': 1.0, 'N': 1.0, 'O': 0.8, 'G': 0.7, 'Y': 0.35}   # N = cut from natural writing
 
 
@@ -63,6 +64,11 @@ class LibraryWriter:
     def save(self):
         json.dump(self.idx, open(os.path.join(self.dir, 'index.json'), 'w', encoding='utf-8'), ensure_ascii=False,
                   indent=0)
+
+
+def is_sdt(g):
+    """a Chinese character written by a model in the writer's style (han_fill.py, which has its own review sheet)"""
+    return g.get('src') == 'G' and g.get('note', '').startswith(SDT_NOTE)
 
 
 def load_index(libdir):
@@ -172,7 +178,7 @@ def outliers(libdir, idx=None, tol=0.45):
     idx = idx or load_index(libdir)
     by = {}
     for g in idx['glyphs']:
-        if g.get('on', True) and g['src'] != 'Y':
+        if g.get('on', True) and g['src'] != 'Y' and not is_sdt(g):
             m = glyph_metrics(libdir, g)
             if m:
                 by.setdefault(g['ch'], []).append((g, m))
@@ -298,7 +304,7 @@ def check_library(libdir, idx=None, like_ratio=0.7, min_own=1.5, single=1.0, unl
     Variants marked ok (libtool.py ok) are not reported again; they still count as examples.
     Returns (findings, info): findings = [{'id', 'ch', 'why', 'like', 'siblings', 'lookalikes'}]."""
     idx = idx or load_index(libdir)
-    pool = [g for g in idx['glyphs'] if g.get('on', True) and g['src'] != 'Y']
+    pool = [g for g in idx['glyphs'] if g.get('on', True) and g['src'] != 'Y' and not is_sdt(g)]
     keep, V, Vn = [], [], []
     for g in pool:
         v = shape_vector(libdir, g)

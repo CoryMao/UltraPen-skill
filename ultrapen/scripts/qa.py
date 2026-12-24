@@ -27,6 +27,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hwcs_engine as E
+import hwcs_lib as HL
 import render_sheet as RS
 
 Image.MAX_IMAGE_PIXELS = None
@@ -329,6 +330,15 @@ def spot_crops(rep, issues, n, out_dir, max_w=1000):
     return out
 
 
+def by_sdt(rep, ch, cache={}):
+    """True if the library this render used draws the Han character ch with a glyph SDT wrote"""
+    lib = rep['library']
+    if lib not in cache:
+        idx = HL.load_index(lib) if os.path.isdir(lib) else {'glyphs': []}
+        cache[lib] = {g['ch'] for g in idx['glyphs'] if g.get('on', True) and HL.is_sdt(g)}
+    return ch in cache[lib]
+
+
 def library_status(rep):
     """the library check (qa.py glyphs) for the library this render used: (state, open findings)"""
     lib = rep['library']
@@ -341,7 +351,7 @@ def library_status(rep):
     chk = json.load(open(p, encoding='utf-8'))
     left = [f for f in chk['findings'] if f['id'] in idx and idx[f['id']].get('on', True) and not idx[f['id']].get('ok')]
     seen = set(chk.get('checked', []))
-    if any(g.get('on', True) and g['src'] != 'Y' and gid not in seen for gid, g in idx.items()):
+    if any(g.get('on', True) and g['src'] != 'Y' and not HL.is_sdt(g) and gid not in seen for gid, g in idx.items()):
         return 'glyphs added since the last check', left
     return 'checked', left
 
@@ -362,6 +372,18 @@ def cmd_check(a):
     if w.get('synth_used'):
         notes.append('synthetic stand-in glyphs used (write them on a supplement template for your own): ' +
                      ''.join(sorted(w['synth_used'])))
+    si = ''.join(sorted({ch for r in rep.get('items', []) for ch in r.get('standin', '')} - set(w.get('synth_used', ''))))
+    sdt = ''.join(ch for ch in si if E.is_han(ch) and by_sdt(rep, ch))
+    if sdt:
+        notes.append(f'{len(sdt)} Chinese character(s) written by SDT in the writer\'s style (han_fill.py; its review '
+                     f'sheet shows them under print): {sdt[:80]}{"..." if len(sdt) > 80 else ""}')
+        si = ''.join(ch for ch in si if ch not in sdt)
+    if si:
+        han = ''.join(ch for ch in si if E.is_cjk(ch))
+        notes.append(f'{len(si)} character(s) only in stand-in glyphs, not the writer\'s hand (libtool.py add-font '
+                     f'--standin, image-generated): {si[:80]}{"..." if len(si) > 80 else ""}' +
+                     (f' - {len(han)} of them Chinese/Japanese: write them by hand to replace the stand-ins' if han
+                      else ''))
     if rep['columns_used'] > rep['columns_target']:
         problems.append(f"content overflows: {rep['columns_used']} columns for {rep['columns_target']}" +
                         (' (the handwriting size is locked by the edits: undo an edit, or hwcs.py edit --unlock to fit '
@@ -369,11 +391,17 @@ def cmd_check(a):
     for op in rep.get('orphans') or []:
         problems.append('edit not applied, its element no longer exists: ' + json.dumps(op, ensure_ascii=False) +
                         ' (hwcs.py edit --list / --drop N)')
-    pen_mm = None
+    pen_mm, lead = None, E.DEFAULT_STYLE['leading']
     try:
-        pen_mm = float(json.load(open(rep['config'], encoding='utf-8')).get('pen_mm') or 0) or None
+        cfg = json.load(open(rep['config'], encoding='utf-8'))
+        lead = float(cfg.get('leading') or lead)
+        pen_mm = float(cfg.get('pen_mm') or 0) or None
     except (OSError, TypeError, ValueError, KeyError):
         pass
+    words = ''.join(r.get('text', '') for r in rep.get('items', []))
+    if rep['xh_mm'] < 1.2 and lead > 2.5 and sum(map(E.is_han, words)) > 0.3 * len(words.replace(' ', '')):
+        notes.append(f"dense Chinese page (characters about {1.8 * rep['xh_mm']:.1f} mm tall): \"leading\": 2.45 in "
+                     f"config.json sets the lines closer and makes everything larger")
     if rep['xh_mm'] < 0.9:
         notes.append(f"small handwriting: x-height {rep['xh_mm']:.2f} mm (fine pens only; print a page to check)")
     if pen_mm and pen_mm > 0.33 * rep['xh_mm']:
@@ -444,7 +472,6 @@ def cmd_tiles(a):
 
 def cmd_glyphs(a):
     """the library check: run once per library (and after adding glyphs), not per render"""
-    import hwcs_lib as HL
     HL.report_check(a.library, a.out)
 
 

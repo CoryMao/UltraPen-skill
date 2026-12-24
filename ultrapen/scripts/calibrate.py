@@ -8,6 +8,7 @@ LIB/style.json (applied automatically by render_sheet.py) and harvest natural gl
         any photo/scan/export of the writer's own notes + a transcription: one line of notes.txt per
         written line, top to bottom; plain text, or a whole-line formula as $...$
   options: --no-harvest   --keep (start from the current style.json)   --dry-run (don't write anything)
+  calibrate.py --missing --library LIB     only the habits an older style.json lacks, from the lines LIB kept
 
 Boxes on the template give each glyph's SHAPE; only running text and real formulas show what happens
 BETWEEN glyphs.  Every measurement below is taken twice - on the writer's line and on the engine's own
@@ -15,7 +16,8 @@ rendering of the same line - so the difference is a direct correction:
   sentences: word spacing, letter spacing, letter width, slant, per-word and per-letter baseline/size
              wobble (line tilt from free-form pages only)
   formulas : sub/superscript size and height, operator spacing, ( ) [ ] height and depth, norm bars,
-             fraction size/gaps/bar height, big-operator size, limits below or beside
+             fraction size/gaps/bar height, big-operator size, limits below or beside, and the width and
+             slant of their letters, which are not those of the sentences
 Outputs: LIB/style.json, LIB/review/calibration*.png (you / default / calibrated) and
 LIB/review/calibration_report.json, LIB/natural/*.png (the real lines: image-generation style reference),
 and natural glyph variants (source N) that pass a shape check against the writer's template glyphs.
@@ -573,6 +575,11 @@ def analyze_math(n, latex, xh_guess, seeds=(11,), prior=None, level=False, base_
                              and r.char not in '()[]{}|' and u.sim >= 0.7 and r.char in LIBSTAT
                              and LIBSTAT[r.char][1] - LIBSTAT[r.char][0] > 0.3]
         res['obs'] = math_observations(res)       # now, while U carries this seed's frame
+        tall_u, tall_r = [u for u in U if u.h > 0.8 * xh_u], [r for r in R if r.h > 0.8 * xh_guess]
+        if len(tall_u) >= 5 and len(tall_r) >= 5:
+            res['obs'].append(('lean', {'d': estimate_slant(tall_u, base_fn, xh_u) -
+                                        estimate_slant(tall_r, lambda x: Yr + 0 * np.asarray(x, float), xh_guess),
+                                        'inst': 'line'}))
         res['pairs'] = [(u, r) for u, r in pairs]
         results.append(res)
     return results
@@ -614,6 +621,9 @@ def math_observations(res):
     for u, r in single:
         uf, rf = u.f, r.f
         tags = r.tags
+        if r.kind == 'g' and not tags and r.char.isalnum() and r.char in LIBSTAT and LIBSTAT[r.char][2] > 0.35:
+            w = LIBSTAT[r.char][2]               # against the writer's median glyph: no noise from variant choice
+            obs.append(('width', {'you': uf['w'] / w, 'engine': rf['w'] / w, 'inst': u.k}))
         if r.kind == 'g' and tags in (('sup',), ('sub',)):
             if rf['h'] > 0.25 and r.char.isalnum():      # letters, digits, Greek (∞ * ′ are idiosyncratic)
                 obs.append((tags[0], {'digit': r.char.isdigit(), 'ratio': scale_ratio(u, r, res['c']),
@@ -744,6 +754,11 @@ def _ninst(L):
     return len({o['inst'] for o in L})
 
 
+def math_habit(P, key):
+    v = P.get('math_' + key)
+    return P[key] if v is None else v
+
+
 def updates(P, T, M, ev):
     """new parameter values from one measurement pass (ev collects the evidence).  Text corrections are
     taken per line (median over the render seeds) and need >= 2 lines; formula corrections need >= 2
@@ -835,6 +850,23 @@ def updates(P, T, M, ev):
 
     def get(kind):
         return [o[1] for o in obs if o[0] == kind]
+
+    def per_glyph(L, key):
+        """the median over the renders of each written glyph (or line)"""
+        d = {}
+        for o in L:
+            d.setdefault(o['inst'], []).append(o[key])
+        return [med(v) for v in d.values()]
+    # the letters and digits of formulas, apart from those of the sentences: many people write them wider and upright
+    wd, ln = per_glyph(get('width'), 'you'), per_glyph(get('lean'), 'd')
+    if len(wd) >= 12:
+        f = med(wd) / med([o['engine'] for o in get('width')])
+        Q['math_width_scale'] = clamp('math_width_scale', f * math_habit(P, 'width_scale'))
+        ev['math_width'] = {'glyphs': len(wd), 'factor': round(f, 3)}
+    if len(ln) >= 4:
+        ang = math.degrees(math.atan(math_habit(P, 'slant'))) + med(ln)
+        Q['math_slant'] = clamp('math_slant', math.tan(math.radians(ang)))
+        ev['math_slant'] = {'lines': len(ln), 'delta_deg': round(med(ln), 1)}
     sups = [o for o in get('sup') if not o['digit']]
     subs = [o for o in get('sub') if not o['digit']]
     digs = [o for o in get('sup') + get('sub') if o['digit']]
@@ -946,9 +978,18 @@ def damp_sup_raise(P0, P, ev, k=SUP_K, cap=SUP_CAP):
     return P
 
 
+def damp_lean(P, ev, k=4):
+    """the lean of a formula's few letters is a rough number (about 2 degrees either way from five formulas): keep
+    n/(n+k) of its difference from the lean of the sentences"""
+    if 'math_slant' in ev:
+        n = ev['math_slant']['lines']
+        P['math_slant'] = P['slant'] + (P['math_slant'] - P['slant']) * n / (n + k)
+    return P
+
+
 # style.json evidence key -> the parameters it sets (for merging an earlier calibration with a new one)
 EV_PARAMS = {'width_scale': ['width_scale'], 'word_space': ['word_space'], 'letter_space': ['letter_space'],
-             'slant': ['slant'], 'word_dy': ['word_dy'], 'word_size': ['word_size'], 'jit_y': ['jit_y'],
+             'slant': ['slant'], 'math_width': ['math_width_scale'], 'math_slant': ['math_slant'], 'word_dy': ['word_dy'], 'word_size': ['word_size'], 'jit_y': ['jit_y'],
              'jit_size': ['jit_size'], 'line_tilt': ['line_tilt'],
              'script_scale': ['script_scale', 'script_scale2', 'sub_factor'], 'script_digit': ['script_digit'],
              'sup_raise': ['sup_min', 'sup_max', 'supsub_up'], 'sub_drop': ['sub_drop', 'sub_drop_op', 'supsub_dn'],
@@ -1041,7 +1082,8 @@ def _to_xh(n, xh, XH):
     return cv2.resize(n, (max(1, int(n.shape[1] * s)), max(1, int(n.shape[0] * s))), interpolation=cv2.INTER_AREA)
 
 
-def review_sheets(bands, P_default, P_new, out_stem, XH=34):
+def review_sheets(bands, P_default, P_new, out_stem, XH=34, layout=None):
+    """layout: the room and sizes measured on lines of Chinese and English ({'cjk': ..., 'mixed': ...})"""
     rows = []
     for b in bands:
         if b['kind'] == 'text':
@@ -1052,7 +1094,13 @@ def review_sheets(bands, P_default, P_new, out_stem, XH=34):
         rend = []
         for P in (P_default, P_new):
             use_hand(P)
-            if b['kind'] == 'text':
+            if b['kind'] == 'mixed':
+                E.set_style({})
+                E.measured_layout(layout if P is P_new else None)
+                E.limit_mixed()
+                r = render_text(b['text'], XH, 5)
+                E.set_style({})
+            elif b['kind'] == 'text':
                 r = render_text(b['text'], XH, 5)
             else:
                 r, _ = render_math(b['latex'], XH, 5)
@@ -1238,8 +1286,8 @@ def page_bands(c, page, src):
             continue                                      # line left empty
         b = {'name': f"p{page['page']} line {k + 1}", 'n': n, 'xh_hint': ln['xh_mm'] * PX, 'src': src,
              'free': False, 'base_px': ln['base_mm'] * PX - y0}
-        if ln['kind'] == 'text':
-            b.update(kind='text', text=ln['text'])
+        if ln['kind'] in ('text', 'mixed'):
+            b.update(kind=ln['kind'], text=ln['text'])
         else:
             b.update(kind='math', latex=ln['latex'])
         out.append(b)
@@ -1311,7 +1359,7 @@ def freeform_bands(path, lines):
         if t.startswith('$') and t.endswith('$') and len(t) > 2:
             bd.update(kind='math', latex=t.strip('$').strip())
         else:
-            bd.update(kind='text', text=t)
+            bd.update(kind='mixed' if any(map(E.is_han, t)) else 'text', text=t)
         bands.append(bd)
     return bands
 
@@ -1335,6 +1383,9 @@ def calibrate(libdir, bands, source, harvest_glyphs=True, keep=False, dry=False,
             old = {}
     if keep and lib.hand:
         P0.update(lib.hand)
+    everything = bands                                   # lines of Chinese and English are measured afterwards
+    mixed = [b for b in bands if b['kind'] == 'mixed']
+    bands = [b for b in bands if b['kind'] != 'mixed']
     # x-height hints: free-form pages have none -> take the median of the text lines first
     for b in bands:
         if b.get('xh_hint') is None and b['kind'] == 'text':
@@ -1382,9 +1433,10 @@ def calibrate(libdir, bands, source, harvest_glyphs=True, keep=False, dry=False,
             b['xh_prior'] = b['xh_hint'] = med(smp)
             b['xh_pw'] = 10
     log(f'calibration: {sum(b["kind"] == "text" for b in bands)} sentence lines, '
-        f'{sum(b["kind"] == "math" for b in bands)} formulas')
+        f'{sum(b["kind"] == "math" for b in bands)} formulas' +
+        (f', {len(mixed)} lines of Chinese and English' if mixed else ''))
     P, ev = dict(P0), {}
-    for it in range(3):
+    for it in range(3 if bands else 1):
         T, M = measure(bands, P)
         if it == 0:
             res0 = residuals(T, M)
@@ -1395,7 +1447,7 @@ def calibrate(libdir, bands, source, harvest_glyphs=True, keep=False, dry=False,
                 log(f"   {m['name']}: " + (f"{m['matched']} glyphs matched, {len(m['obs'])} measurements"
                                          if m['ok'] else f"skipped ({m.get('why')})"))
         P = updates(P, T, M, ev)
-    P = damp_sup_raise(P0, P, ev)
+    P = damp_lean(damp_sup_raise(P0, P, ev), ev)
     if old.get('evidence'):
         P, ev = merge_habits(P0, old['evidence'], P, ev)
     T, M = measure(bands, P)
@@ -1407,17 +1459,25 @@ def calibrate(libdir, bands, source, harvest_glyphs=True, keep=False, dry=False,
     log('measured habits (default -> yours):')
     for k, v in changed.items():
         dv = E.DEFAULT_HAND[k]
-        log(f'   {k:14s} {dv if isinstance(dv, str) else round(dv, 3)!s:>7} -> {v}')
+        log(f'   {k:16s} {round(dv, 3) if isinstance(dv, float) else dv or "as text"!s:>7} -> {v}')
     log('remaining difference engine vs. you, before -> after: ' +
         ', '.join(f'{k} {res0.get(k)} -> {res1.get(k)}' for k in res1))
+    layout = {k: old[k] for k in ('cjk', 'mixed') if old.get(k)}
+    if mixed:
+        for b in mixed:
+            if b.get('xh_hint') is None:
+                b['xh_hint'] = med(units.get(b['src'], []), 40.0)
+        layout, ev_mixed = measure_mixed(mixed, P, layout, old.get('evidence', {}), med(units.get('template', [])), log)
+        ev = {**ev, **ev_mixed}
     if dry:
         return P
     os.makedirs(os.path.join(libdir, 'review'), exist_ok=True)
     os.makedirs(os.path.join(libdir, 'natural'), exist_ok=True)
+    bands = everything
     lines = [{'name': b['name'], 'kind': b['kind'], 'content': b.get('text', b.get('latex'))} for b in bands]
     style = {'version': 1, 'created': datetime.datetime.now().isoformat(timespec='seconds'),
              'source': '+'.join(x for x in (old.get('source'), source) if x),
-             'params': changed, 'evidence': {**old.get('evidence', {}), **ev},
+             'params': changed, **layout, 'evidence': {**old.get('evidence', {}), **ev},
              'residual_before': res0, 'residual_after': res1, 'lines': old.get('lines', []) + lines}
     json.dump(style, open(os.path.join(libdir, 'style.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     rep = {'text': [{k: v for k, v in t.items() if k in ('name', 'ok', 'why')} |
@@ -1432,8 +1492,8 @@ def calibrate(libdir, bands, source, harvest_glyphs=True, keep=False, dry=False,
     for k, b in enumerate(bands):
         im = _crop_ink(b['n'], 6)
         Image.fromarray((np.clip(im, 0, 1) * 255).astype(np.uint8)).save(
-            os.path.join(libdir, 'natural', f"{'text' if b['kind'] == 'text' else 'math'}_{k0 + k + 1:02d}.png"))
-    sheets = review_sheets(bands, dict(E.DEFAULT_HAND), P, os.path.join(libdir, 'review', 'calibration'))
+            os.path.join(libdir, 'natural', f"{b['kind']}_{k0 + k + 1:02d}.png"))
+    sheets = review_sheets(bands, dict(E.DEFAULT_HAND), P, os.path.join(libdir, 'review', 'calibration'), layout=layout)
     log('review (you / default / calibrated): ' + ', '.join(sheets))
     if harvest_glyphs:
         use_hand(P)
@@ -1444,6 +1504,76 @@ def calibrate(libdir, bands, source, harvest_glyphs=True, keep=False, dry=False,
             AL.normalize(libdir, log=log)
     log(f'wrote {os.path.join(libdir, "style.json")} - render_sheet.py applies it automatically')
     return P
+
+
+def measure_mixed(bands, P, layout, evidence, xh=None, log=print):
+    """lines that mix Chinese and English (hwcs_mixed.py) -> (style.json sections "cjk" and "mixed", their evidence);
+    layout, evidence: from earlier sessions"""
+    import hwcs_mixed as MX
+    new, ev = MX.measure(bands, P, layout, LIBSTAT, render_text, desc, xh, log)
+    out, ev = MX.merge(layout, evidence, new, ev)
+    log('between Chinese and English (default -> yours): ' +
+        (', '.join(f'{s}.{k} {E.DEFAULT_STYLE[s][k]} -> {v}' for s in out for k, v in out[s].items())
+         or 'too few places to measure'))
+    return out, ev
+
+
+def saved_bands(libdir, style):
+    """the writer's lines kept in the library (natural/*.png, their texts in style.json)"""
+    out = []
+    for k, ln in enumerate(style.get('lines', [])):
+        path = os.path.join(libdir, 'natural', f"{ln['kind']}_{k + 1:02d}.png")
+        if os.path.exists(path):
+            n = np.asarray(Image.open(path).convert('L')).astype(np.float32) / 255
+            out.append({'name': ln['name'], 'kind': ln['kind'], 'n': n, 'src': 'saved', 'free': False,
+                        'latex' if ln['kind'] == 'math' else 'text': ln['content']})
+    return out
+
+
+def measure_missing(libdir, log=print):
+    """habits an earlier version did not measure, from the lines kept in the library; the others stay as they are"""
+    path = os.path.join(libdir, 'style.json')
+    if not os.path.exists(path):
+        sys.exit(f'{path} not found: this library was never calibrated')
+    style = json.load(open(path, encoding='utf-8'))
+    bands = saved_bands(libdir, style)
+    E.set_style({})
+    E.set_library(E.Lib(libdir), calibrated=False)
+    LIBSTAT.clear()
+    LIBSTAT.update(HL.char_stats(libdir))
+    P0 = {**E.DEFAULT_HAND, **{k: v for k, v in style['params'].items() if k in E.DEFAULT_HAND}}
+    xhs = []
+    for b in bands:
+        if b['kind'] == 'text':
+            hs = [c.h for c in clusters(b['n'], 30) if c.h > 8]
+            u = analyze_text(b['n'], b['text'], float(np.percentile(hs, 30)) if hs else 30.0)
+            xhs += [u['xh']] if u else []
+    mixed = [b for b in bands if b['kind'] == 'mixed']
+    bands = [b for b in bands if b['kind'] == 'math']
+    for b in bands:
+        b['xh_hint'] = med(xhs, 35.0)
+        b['xh_prior'] = med(xhs)
+    P, new = dict(P0), {}
+    for _ in range(3):
+        ev = {}
+        Q = updates(P, [], measure(bands, P, seeds_math=(11, 12, 13, 14))[1], ev)
+        new = {k: e for k, e in ev.items() if k not in style.get('evidence', {})}
+        for key in new:
+            for par in EV_PARAMS.get(key, ()):
+                P[par] = Q[par]
+    damp_lean(P, new)
+    changed = {k: round(v, 4) if isinstance(v, float) else v for k, v in P.items() if v != P0[k]}
+    log('measured from the saved lines: ' + (', '.join(f'{k} {v}' for k, v in changed.items()) or 'nothing new'))
+    if mixed and not style.get('mixed'):
+        layout, ev = measure_mixed(mixed, P, {}, {}, med(xhs), log)
+        style.update(layout)
+        new.update(ev)
+        changed.update({f'{s}.{k}': v for s in layout for k, v in layout[s].items()})
+    if changed:
+        style['params'].update({k: v for k, v in changed.items() if '.' not in k})
+        style.setdefault('evidence', {}).update(new)
+        json.dump(style, open(path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    return changed
 
 
 def main():
@@ -1457,7 +1587,12 @@ def main():
     ap.add_argument('--no-harvest', action='store_true', help='do not add natural glyph variants')
     ap.add_argument('--keep', action='store_true', help="start from the library's current style.json")
     ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--missing', action='store_true',
+                    help='only measure habits style.json lacks, from the lines kept in the library')
     a = ap.parse_args()
+    if a.missing:
+        measure_missing(a.library)
+        return
     bands, src = [], []
     if a.inputs:
         layouts = [json.load(open(p, encoding='utf-8'))

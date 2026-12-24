@@ -103,6 +103,11 @@ full proofread when asked.
   sizes/heights, operator gaps, bracket and norm heights, fraction gaps/size/bar height, big-operator
   size and limit placement are compared. Differences become corrections; three passes converge.
   A test with planted habits recovers them within a few hundredths of an x-height.
+- **Lines that mix Chinese and English** (`hwcs_mixed.py`) are read as a whole: the ink is cut into pieces
+  and handed, left to right, to the characters and words of the line. A left-out word or a stray mark does
+  not matter; "could not follow the line" means that more than a third of it did not fit. Room between
+  Chinese and English comes out within a few hundredths of an x-height, room next to formulas and the wobble
+  of the words more roughly (few of them in 6 lines).
 - **Evidence rules.** Text values need 2+ usable lines; formula values need 2+ different written
   glyphs (one odd glyph cannot move a parameter); small groups are shrunk toward the overall value.
   `style.json` → `evidence` lists what each value rests on, `residual_before/after` the remaining gap.

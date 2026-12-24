@@ -204,8 +204,14 @@ A handwriting font or photos of your own notes plus a transcription also work. S
 <details>
 <summary><b>Which characters work?</b></summary>
 
-UltraPen is built and tested for Latin letters, digits, punctuation, Greek and math symbols. The
-template asks for whatever characters your document uses.
+Latin letters, digits, punctuation, Greek and math symbols, and Chinese. The template asks for whatever
+characters your document uses.
+
+Chinese text breaks between characters, keeps punctuation off the start of a line, and has its own spacing,
+separate from English and formulas. A Chinese document uses hundreds of different characters, so you can
+write only some of them. An open handwriting font fills in the rest, or the SDT model writes them in your
+style (you download the model yourself, and its weights are for academic use only). See
+[references/chinese.md](ultrapen/references/chinese.md).
 </details>
 
 <details>
@@ -242,6 +248,10 @@ python3 tests/test_pen.py                           # ~5 s
 python3 tests/test_sketch.py                        # ~25 s
 python3 tests/test_import.py                        # ~20 s
 python3 tests/test_roots.py                         # ~2 s
+python3 tests/test_dense.py                         # ~20 s: tables, frames, regions, Chinese line breaking
+python3 tests/test_three_scripts.py                 # ~15 s: Chinese, English and formulas on one sheet
+python3 tests/test_mixed_lines.py                   # ~30 s: practice lines that mix Chinese and English
+python3 tests/test_han_fill.py                      # ~5 s: Chinese characters from SDT (a stand-in, no model)
 ```
 
 The tests simulate a writer with font glyphs and planted habits, and check that the whole loop measures

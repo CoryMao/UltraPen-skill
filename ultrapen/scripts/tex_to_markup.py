@@ -472,6 +472,15 @@ def config_hints(pre, body, pal):
 
 
 # --------------------------------------------------------------------------- body conversion
+CJK_FONTS = {'heiti', 'kaishu', 'songti', 'fangsong', 'lishu', 'youyuan', 'CJKfamilyswitch_'}   # ctex font switches
+CJK_RUN = r'[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]'
+
+
+def join_cjk(t):
+    """no space where a line break fell between two CJK characters (TeX's xeCJK / ctex drop it too)"""
+    return re.sub(r'(?<=' + CJK_RUN + r')\s+(?=' + CJK_RUN + r')', '', t)
+
+
 TEXT_DROP0 = {'noindent', 'centering', 'raggedright', 'raggedleft', 'small', 'footnotesize', 'scriptsize', 'tiny',
               'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge', 'itshape', 'upshape', 'rmfamily',
               'sffamily', 'ttfamily', 'normalfont', 'vfill', 'hfill', 'medskip', 'smallskip', 'bigskip',
@@ -481,12 +490,12 @@ TEXT_DROP0 = {'noindent', 'centering', 'raggedright', 'raggedleft', 'small', 'fo
               'qquad', 'mdseries', 'bfseries_', 'onecolumn', 'twocolumn', 'nobreak', 'goodbreak', 'filbreak',
               'hrule', 'hrulefill', 'dotfill', 'raggedcolumns', 'flushbottom', 'raggedbottom', 'normalcolor',
               'it', 'rm', 'sf', 'tt', 'sl', 'em', 'sc', 'slshape', 'scshape', 'unskip', 'ignorespaces', 'null',
-              'hfil', 'vfil', 'hss', 'sloppy', 'fussy', 'frenchspacing', 'nonfrenchspacing'}
+              'hfil', 'vfil', 'hss', 'sloppy', 'fussy', 'frenchspacing', 'nonfrenchspacing'} | CJK_FONTS
 # length registers: a number written in front of one ("6\baselineskip") goes with it
 LENGTHS = {'baselineskip', 'linewidth', 'columnwidth', 'textwidth', 'textheight', 'parskip', 'parindent', 'hsize',
            'vsize', 'columnsep', 'paperwidth', 'paperheight', 'fill', 'stretch', 'normalbaselineskip', 'tabcolsep',
            'arraystretch', 'itemsep', 'topsep', 'leftmargin', 'labelsep', 'unitlength', 'jot'}
-TEXT_DROP1 = {'vspace', 'hspace', 'label', 'cite', 'setcounter', 'addtolength', 'linespread',
+TEXT_DROP1 = {'vspace', 'hspace', 'label', 'cite', 'setcounter', 'addtolength', 'linespread', 'CJKfamily',
               'pagenumbering', 'enlargethispage', 'phantom', 'vphantom', 'hphantom', 'rule', 'cline', 'cmidrule',
               'addvspace', 'thispagestyle', 'pagestyle', 'columnseprule', 'setstretch', 'needspace', 'Needspace',
               'stepcounter', 'refstepcounter', 'fancyhf', 'fancyhead', 'fancyfoot',
@@ -498,7 +507,7 @@ DECL_SIZE = {'large': 1, 'Large': 2, 'LARGE': 3, 'huge': 4, 'Huge': 4}
 DECL_SKIP = {'raggedright', 'raggedleft', 'centering', 'noindent', 'small', 'normalsize', 'footnotesize',
              'scriptsize', 'itshape', 'upshape', 'sffamily', 'rmfamily', 'ttfamily', 'normalfont', 'mdseries',
              'it', 'rm', 'sf', 'sl', 'em', 'sc', 'scshape', 'slshape', 'selectfont', 'leavevmode', 'strut',
-             'nobreak', 'normalcolor', 'boldmath'}
+             'nobreak', 'normalcolor', 'boldmath'} | CJK_FONTS
 DIMEN = r'\s*-?(?:\d+\.?\d*|\.\d+)\s*(?:pt|bp|mm|cm|in|em|ex|pc|sp|dd|mu|\\[a-zA-Z]+)'
 TEXT_PASS1 = {'textit', 'emph', 'textsl', 'underline', 'textsc', 'textup', 'textrm', 'textsf', 'mbox', 'text',
               'textnormal', 'uline', 'hbox', 'fbox', 'framebox', 'makebox', 'centerline', 'textmd', 'ensuremath_'}
@@ -634,7 +643,7 @@ class Converter:
         self.head_colors = {}                # heading level -> [colour of each heading]
 
     def flush(self, hard=False):
-        t = ' '.join(self.para.split())
+        t = join_cjk(' '.join(self.para.split()))
         if t:
             self.lines.append(t + (' \\\\' if hard else ''))
         self.para = ''
@@ -763,7 +772,7 @@ class Converter:
             return ''
         return f' crop={x0},{y0},{x1},{y1}'
 
-    def run(self, s, inline=False, list_kind=None):
+    def run(self, s, inline=False, list_kind=None, end_flush=True):
         i = 0
         n = len(s)
         enum_no = 0
@@ -804,7 +813,7 @@ class Converter:
                 if c == '{':
                     body, j = read_group(s, i)
                     if not self.styled_group(body, inline):
-                        self.run(body, inline=inline)
+                        self.run(body, inline=inline, end_flush=False)
                     i = j
                     continue
                 i += 1
@@ -1011,7 +1020,7 @@ class Converter:
                 body, k = read_group(s, k)
                 self.para += self.inline(body)
             i = k
-        if not inline:
+        if not inline and end_flush:          # (a {group} goes on in its paragraph)
             self.flush()
 
     def table(self, env, spec, body):
