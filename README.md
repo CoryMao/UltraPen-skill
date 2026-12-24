@@ -5,8 +5,8 @@
 **Turn typed documents into pages in your own handwriting.**
 
 An [Agent Skill](https://agentskills.io) for Claude Code, Codex, the Claude app, ChatGPT, WorkBuddy and any
-agent that can run Python. Cheat sheets, homework, notes: give it a LaTeX or PDF file, fill in one
-template made for it, and get print-ready pages written in your hand.
+agent that can run Python. It takes a LaTeX or PDF file such as a cheat sheet, homework or notes, and writes it
+out for printing with the letters from a template you fill in.
 
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
@@ -17,67 +17,62 @@ English · [简体中文](README.zh-CN.md)
 
 <img src="docs/images/hero.png" alt="The same cheat sheet typed (left) and handwritten by UltraPen (right)" width="100%">
 
-<sub>Left: the typed sheet. Right: the same sheet written by UltraPen. The handwriting is the author's own,
-from one filled template; with your template, every glyph is yours.</sub>
+<sub>The typed sheet is on the left. On the right is the same sheet in my handwriting, rendered by UltraPen
+from one template I filled in.</sub>
 
 </div>
 
-## 🤖 Let your agent set it up
+## Set it up with your agent
 
-Paste this into Claude Code, Codex, Cursor, Gemini CLI or any other coding agent:
+Paste this into Claude Code, Codex, Cursor, Gemini CLI or another coding agent:
 
 ```text
 Install the UltraPen skill by following https://raw.githubusercontent.com/CoryMao/UltraPen-skill/main/AGENTS.md
 then use it to turn my document (a cheat sheet, homework or notes) into pages in my own handwriting.
 ```
 
-The agent installs the skill, runs a 20-second self-test, and asks you for your paper size (A4 or US
-Letter) and your document. Everything else it explains as it goes.
+The agent installs the skill, runs a 20-second self-test, and asks for your paper size (A4 or US Letter) and
+your document. It explains the remaining steps as it goes.
 
-## Why UltraPen
+## Features
 
-- ✍️ **Your handwriting, not a font.** Glyph shapes come from boxes you fill in; your habits between
-  glyphs (spacing, slant, wobble, script sizes, fractions, brackets) are measured from lines you copy.
-- 📄 **A template made for your document.** It asks only for the characters your document uses, plus
-  about ten of its sentences and a few of its formulas. About 25 minutes the first time; a saved library
-  means the next document asks only for what is new, usually a few minutes.
-- ∑ **Real math.** LaTeX formulas are typeset by hand: fractions, sums with limits, roots, matrices,
-  cases, accents, stretched brackets.
-- 📐 **Fits itself.** A dense two-sided cheat sheet or a one-column homework page at your normal size: it
-  finds the largest handwriting size that fits your pages and columns, keeps your figures and colours
-  (or redraws the figures in your pen, labels in your handwriting), and writes a lossless 600-dpi PDF
-  on A4 or US Letter.
-- 🔍 **Checks its own work.** A library check flags glyphs that read as another character; a render check
-  finds overflow, touching lines and ink past the column edge, and shows the riskiest spots.
-- 🖱️ **Edit by talking or clicking.** "Make this formula blue", "start Statistics on page 2", or point and
-  click in an offline editor page. Every change can be undone; the rest of the page stays as it was.
-- 🔒 **Private.** Plain Python: no API key, no model download, nothing sent anywhere by the scripts. With an
-  agent on your own computer (Claude Code, Codex, WorkBuddy), your handwriting never leaves it.
+- Letter shapes come from boxes you fill in. Your spacing, slant and wobble, and how you size scripts,
+  fractions and brackets, are measured from lines you copy.
+- LaTeX formulas are typeset in your handwriting, including fractions, sums with limits, roots, matrices,
+  cases, accents and stretched brackets.
+- It picks the largest writing size that fits your pages and columns.
+- Figures and colors stay as they are in the original. You can also have the figures redrawn in your pen, with
+  the labels in your handwriting.
+- It flags glyphs in your library that read as another character. After each render it looks for overflow,
+  touching lines and ink past the column edge, and shows you the riskiest spots.
+- You can ask for changes in chat or click on them in an offline editor page. Every change can be undone, and
+  the rest of the page stays as it was.
 
 ## How it works
 
 <img src="docs/images/how-it-works.png" alt="Typed sheet, then a template made for it (boxes and lines to copy), then the handwritten sheet" width="100%">
 
-1. **Send your typed document.** The `.tex` source is best (formulas convert exactly); a PDF works too.
-2. **Fill in the template made for it.** On a tablet (GoodNotes, Notability, ...) or on paper (scan or
-   photograph it). Boxes teach it your glyph shapes; copied lines teach it your habits.
-3. **Get your pages.** PNG pages and a lossless PDF, checked automatically. Ask for changes in plain
-   words or in the editor. Keep the library zip for next time.
+1. **Send your typed document.** The `.tex` source is best because its formulas convert exactly, but a PDF
+   works too.
+2. **Fill in the template.** It is generated from your document, so it only asks for the characters you use,
+   plus about ten of your sentences and a few of your formulas to copy. The first one takes about 25 minutes.
+3. **Get your pages.** You get PNGs and a PDF, and can keep asking for changes. Save the library zip that comes
+   with them, because the next document will only ask for characters that aren't in it. That usually takes a few
+   minutes, and sometimes there is nothing to write.
 
-More detail: [docs/how-it-works.md](docs/how-it-works.md).
+[docs/how-it-works.md](docs/how-it-works.md) covers each stage in detail.
 
-### Not just cheat sheets
+### Homework, notes and other documents
 
-Anything you can typeset in LaTeX or export as a PDF: homework, problem sets, lab write-ups, study
-notes, letters. A one-column page at your normal writing size works the same way as a dense
-four-column cheat sheet; the layout comes from your original.
+Anything you can typeset in LaTeX or export as a PDF works, including problem sets, lab write-ups and letters.
+The layout comes from your original, so a one-column page at your normal writing size goes through the same steps
+as a dense two-sided cheat sheet with four columns.
 
 <img src="docs/images/homework.png" alt="A homework page with proofs, a matrix and a probability, handwritten by UltraPen" width="60%">
 
 ## Install
 
-> [!TIP]
-> The fastest way is the agent prompt above. These are the same steps by hand.
+The prompt above does all of this for you. These are the steps if you want to install it by hand.
 
 **Claude Code** (plugin, recommended)
 
@@ -113,8 +108,8 @@ python3 UltraPen-skill/ultrapen/scripts/selftest.py  # prints PASS
 | WorkBuddy | Copy the folder into `~/.workbuddy/skills/` (all projects) or `<project>/.workbuddy/skills/`, restart WorkBuddy, and check that the skill is on under Skills |
 | Cursor, Gemini CLI, OpenCode, Copilot, ... | `npx skills add CoryMao/UltraPen-skill`, or the app's own skills folder. Without skill support, add to `AGENTS.md`: *"For handwritten cheat sheets, homework or notes, read `/path/to/ultrapen/SKILL.md` and follow it."* |
 
-Requirements: Python 3.9+ with `numpy`, `opencv-python-headless`, `pillow`, `pymupdf` (installed by the
-command above). No GPU, no model downloads.
+You need Python 3.9+. The `pip` command above installs `numpy`, `opencv-python-headless`, `pillow` and `pymupdf`.
+UltraPen doesn't need a GPU, an API key or a model download.
 
 </details>
 
@@ -130,99 +125,81 @@ Turn my cheat sheet into my own handwriting. Paper: A4. Here is the .tex and its
 Write my homework (hw3.tex) in my handwriting, US Letter, one column, blue ink. Here is my saved library.
 ```
 
-The agent asks for anything missing (paper, the document, your saved `*_library.zip` if you have one,
-colours, and whether the figures stay as they are or are drawn by hand in your pen), sends you the template, and takes it from there. Things you can say afterwards:
+The agent asks for whatever is missing (paper, the document, colors, your saved `*_library.zip` if you have one,
+and whether to keep the figures or redraw them by hand) and sends you the template. After that you can say things
+like:
 
 | You say | What happens |
 |---|---|
-| "Here is my filled template" (PDF or photos) | Cuts your glyphs, measures your habits, shows you one review image |
-| "Make the variance formula blue" | Finds the element, changes only it, shows before and after |
-| "Start Statistics on page 2" | Adds a page break, keeps the handwriting size |
+| "Here is my filled template" (PDF or photos) | Cuts out your glyphs, measures your writing habits and shows you one image to review |
+| "Make the variance formula blue" | Changes only that formula and shows you before and after |
+| "Start Statistics on page 2" | Adds a page break and keeps the handwriting size |
 | "The word 'gradient' looks off" | Redraws that word with other variants of your glyphs |
-| "Draw the figures by hand" | Redraws each figure in your pen from a short description or a traced picture, labels in your handwriting |
-| "Open the editor" | Sends an offline page: click elements, pick changes, paste back a short code |
-| "Finalize it" | 600-dpi PNG pages, a lossless PDF and your library zip |
+| "Draw the figures by hand" | Redraws each figure from a short description or by tracing the picture |
+| "Open the editor" | Sends you a web page that works offline. You click elements, pick changes, and paste a short code back into the chat |
+| "Finalize it" | Sends you 600-dpi PNG pages, a lossless PDF and your library zip |
 
-Every stage is also one command (`hwcs.py start / ingest / supplement / render / edit / editor / sketch`), listed
-in [SKILL.md](ultrapen/SKILL.md).
+Each stage is also a single command (`hwcs.py start / ingest / supplement / render / edit / editor / sketch`),
+documented in [SKILL.md](ultrapen/SKILL.md).
 
 ## Examples
 
-- **Cheat sheet:** 2 pages of math and statistics, A4 landscape, 4 columns, in
-  [`examples/math-stats/`](ultrapen/examples/math-stats/). Rendered in the author's
-  handwriting: [page 1](docs/images/example-page1.png) · [page 2](docs/images/example-page2.png) ·
-  [close-up](docs/images/zoom.png).
-- **Homework:** one A4 portrait page with a proof, a matrix and a probability, in
-  [`examples/homework/`](ultrapen/examples/homework/). Rendered:
-  [homework.png](docs/images/homework.png).
+- [`examples/math-stats/`](ultrapen/examples/math-stats/) is a two-page math and statistics cheat sheet, A4
+  landscape with 4 columns. In my handwriting: [page 1](docs/images/example-page1.png) ·
+  [page 2](docs/images/example-page2.png) · [close-up](docs/images/zoom.png).
+- [`examples/homework/`](ultrapen/examples/homework/) is the A4 portrait homework page shown above, with a proof,
+  a matrix and a probability problem.
 
 ## FAQ
 
 <details>
-<summary><b>Do I have to write the whole document by hand?</b></summary>
+<summary><b>Should I fill in the template on a tablet or on paper?</b></summary>
 
-No. You write one template made for your document (about 25 minutes the first time) and UltraPen
-writes the rest. With your saved library, a new document usually needs only a few minutes of extra
-boxes, or nothing at all.
-</details>
-
-<details>
-<summary><b>Tablet or paper?</b></summary>
-
-Both. On a tablet, import the template PDF into any note app and export PDF or PNG at 300 dpi or more.
-On paper, print it at 100% on the paper it was made for, then scan it or photograph it flat with all
-four corner squares in view.
+Either works. On a tablet, import the template PDF into a note app such as GoodNotes or Notability, and export it
+as PDF or PNG at 300 dpi or more. On paper, print it at 100% on the paper size it was made for, then scan it or
+photograph it flat with all four corner squares in view.
 </details>
 
 <details>
 <summary><b>Which line does each letter go to in the boxes?</b></summary>
 
-Every character sits on the solid line. Small letters (a, c, e, m, n, o, ...) reach the dashed line.
-Capitals, digits and tall letters (b, d, f, h, k, l, t) reach about the top dotted line. The tails of
-g, j, p, q, y go below the solid line, toward the bottom dotted line. Each box page shows a small
-example at the top. The lines are only guides: UltraPen keeps your own proportions, so write the way
-you normally do.
+Every character sits on the solid line. Small letters (a, c, e, m, n, o, ...) reach the dashed line, while
+capitals, digits and tall letters (b, d, f, h, k, l, t) reach about the top dotted line. The tails of g, j, p, q
+and y go below the solid line, toward the bottom dotted line. Each box page has a small example at the top.
+UltraPen keeps your own proportions, so use the lines as a guide and write the way you normally do.
 </details>
 
 <details>
 <summary><b>Is my handwriting uploaded anywhere?</b></summary>
 
-Not by UltraPen. The scripts run where your agent runs and send nothing anywhere. With an agent on
-your own computer (Claude Code, Codex, WorkBuddy) everything stays there; in a cloud chat (Claude app,
-ChatGPT) your files go to that service like any other upload. Your library zip, the editor page and
-the renders contain pictures of your handwriting, so keep them private, like a signature. Image
-generation for missing characters is off unless you ask for it.
+UltraPen's scripts don't send anything over the network, unless you ask for image generation to fill in missing
+characters. If your agent runs on your own computer (Claude Code, Codex, WorkBuddy), your files stay there. In a
+cloud chat (Claude app, ChatGPT), they go to that service like any other upload. The library zip, the editor page
+and the renders all contain pictures of your handwriting.
 </details>
 
 <details>
 <summary><b>What if I can't fill in a template?</b></summary>
 
-A handwriting font or photos of your own notes plus a transcription also work. See
+You can use a handwriting font, or photos of your own notes with a transcription. See
 [references/by-hand.md](ultrapen/references/by-hand.md).
 </details>
 
 <details>
 <summary><b>Which characters work?</b></summary>
 
-Latin letters, digits, punctuation, Greek and math symbols, and Chinese. The template asks for whatever
-characters your document uses.
+Latin letters, digits, punctuation, Greek, math symbols and Chinese.
 
-Chinese text breaks between characters, keeps punctuation off the start of a line, and has its own spacing,
-separate from English and formulas. A Chinese document uses hundreds of different characters, so you can
-write only some of them. An open handwriting font fills in the rest, or the SDT model writes them in your
-style (you download the model yourself, and its weights are for academic use only). See
+Chinese text breaks between characters, keeps punctuation off the start of a line, and is spaced separately from
+English and formulas. A Chinese document uses hundreds of different characters, so you can write only some of them
+and let an open handwriting font fill in the rest. The SDT model can also write them in your style, but you have to
+download it yourself and its weights are for academic use only. See
 [references/chinese.md](ultrapen/references/chinese.md).
-</details>
-
-<details>
-<summary><b>Can I use it for exams or graded work?</b></summary>
-
-Follow your course's and exam's rules. If something must be written by hand, write it by hand.
 </details>
 
 ## For agents
 
-- [`AGENTS.md`](AGENTS.md): how to install the skill in your harness, verify it, and start.
+- [`AGENTS.md`](AGENTS.md): how to install the skill, check it and start.
 - [`ultrapen/SKILL.md`](ultrapen/SKILL.md): the workflow to follow.
 - [`llms.txt`](llms.txt): an index of this repository for language models.
 
@@ -232,38 +209,25 @@ Follow your course's and exam's rules. If something must be written by hand, wri
 ultrapen/                 the skill: SKILL.md, scripts/, references/, assets/, examples/
 .claude-plugin/           Claude Code plugin marketplace entry
 docs/                     how it works, README images
-tests/                    development tests with a simulated writer
-AGENTS.md, llms.txt       instructions and an index for AI agents
+tests/                    development tests
 ```
 
 ## Development
 
 ```bash
 python3 -m pip install -r ultrapen/requirements.txt
-python3 ultrapen/scripts/selftest.py   # ~20 s
-python3 tests/test_sheet_first.py                    # ~1 min, add --paper Letter for US Letter
-python3 tests/test_hwcs.py && python3 tests/test_editing.py && python3 tests/test_realism.py
-python3 tests/test_align.py                         # ~30 s
-python3 tests/test_pen.py                           # ~5 s
-python3 tests/test_sketch.py                        # ~25 s
-python3 tests/test_import.py                        # ~20 s
-python3 tests/test_roots.py                         # ~2 s
-python3 tests/test_dense.py                         # ~20 s: tables, frames, regions, Chinese line breaking
-python3 tests/test_three_scripts.py                 # ~15 s: Chinese, English and formulas on one sheet
-python3 tests/test_mixed_lines.py                   # ~30 s: practice lines that mix Chinese and English
-python3 tests/test_han_fill.py                      # ~5 s: Chinese characters from SDT (a stand-in, no model)
+python3 ultrapen/scripts/selftest.py
+for t in tests/test_*.py; do python3 "$t" || break; done   # about 4 minutes
 ```
 
-The tests simulate a writer with font glyphs and planted habits, and check that the whole loop measures
-the habits back. Bug reports and ideas are welcome as issues; pull requests are open to collaborators only.
-Please never commit real handwriting samples or libraries.
+The tests use font glyphs to simulate a writer with known habits, and check that UltraPen measures those habits
+back. Please open an issue for bugs and ideas, since only collaborators can open pull requests. Don't commit real
+handwriting samples or libraries.
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE): free for personal use, study, research, hobby projects and
-noncommercial organizations such as schools. Commercial use is not covered; ask the author on GitHub.
-The bundled DejaVu Sans font has its own licence:
-[DejaVuSans-LICENSE.txt](ultrapen/assets/DejaVuSans-LICENSE.txt).
+UltraPen is under [PolyForm Noncommercial 1.0.0](LICENSE). It is free for personal use, study, research, hobby
+projects and noncommercial organizations such as schools. Commercial use isn't covered, so ask me on GitHub.
 
-The pictures in `docs/images/` show the author's real handwriting and are not covered by the code
-licence: see [docs/images/LICENSE.md](docs/images/LICENSE.md).
+The bundled DejaVu Sans font has [its own license](ultrapen/assets/DejaVuSans-LICENSE.txt). The pictures in
+`docs/images/` show my real handwriting and have [separate terms](docs/images/LICENSE.md).
